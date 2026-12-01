@@ -24,7 +24,6 @@ from fastapi.responses import StreamingResponse
 from app import ledger, news
 from app.db import connect, readonly
 from app.domain import SYNTHETIC_PREFIXES
-from web import setups as setups_engine
 from web import trend as trend_engine
 from web.indicators import aggregate, snapshot
 
@@ -296,22 +295,6 @@ def indicators(symbol: str, tf: str = Query('15m'), at: int | None = None):
             raise HTTPException(404, 'Not enough broker candles for this symbol yet')
         return {'symbol': symbol.upper(), 'tf': tf, **reading}
     return cached(f'indicators:{symbol}:{tf}:{end}', build)
-
-
-@app.get('/setups/{symbol}')
-def setups(symbol: str, to: int | None = None, bars: int = Query(300, ge=20, le=1500)):
-    """Our own indicator (tradingview/gold_setups.pine) on the broker's candles: classic 15m setup candidates with
-    the analyzer's levels, and the rule table on the last closed 15m bar. Indicator output, not published plans."""
-    if symbol.upper() not in allowed():
-        raise HTTPException(404, 'Unknown symbol')
-    symbol = symbol.upper()
-    end = (to or int(time.time())) // 60 * 60
-
-    def build():
-        rows = load_m1(symbol, end - (bars + setups_engine.WARMUP) * setups_engine.BAR, end)
-        closed = setups_engine.closed_bars(aggregate(rows, setups_engine.BAR), rows[-1]['t'] if rows else None)
-        return setups_engine.build(symbol, closed, bars)
-    return cached(f'setups:{symbol}:{end}:{bars}', build)
 
 
 @app.get('/trend/{symbol}')

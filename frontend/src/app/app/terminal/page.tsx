@@ -7,7 +7,6 @@ import TopBar from "@/components/shell/TopBar";
 import SignalChart from "@/components/SignalChart";
 import { MarketClock, Until } from "@/components/terminal/Clocks";
 import LivePrice from "@/components/terminal/LivePrice";
-import SetupTable from "@/components/terminal/SetupTable";
 import TrendTable from "@/components/terminal/TrendTable";
 import TerminalFrame from "@/components/terminal/TerminalFrame";
 import MarketIcon from "@/components/MarketIcon";
@@ -15,7 +14,7 @@ import Watchlist from "@/components/terminal/Watchlist";
 import TerminalPanel from "@/components/TerminalPanel";
 import TradingViewWidget from "@/components/TradingViewWidget";
 import { Skeleton } from "@/components/ui";
-import { getCandles, getIndicators, getNews, getRecord, getSentiment, getSetups, getSignals, getTickers, getTrend } from "@/lib/api";
+import { getCandles, getIndicators, getNews, getRecord, getSentiment, getSignals, getTickers, getTrend } from "@/lib/api";
 import { decimals, price } from "@/lib/format";
 import { href, t, type Lang } from "@/lib/i18n";
 import { market, site, tvSource } from "@/lib/site";
@@ -36,26 +35,15 @@ async function Workspace({ lang, searchParams }: { lang: Lang; searchParams: Pro
   const query = await searchParams;
   const symbol = (query.symbol ?? site.watchlist[0]).toUpperCase();
   const tf = TFS.includes(query.tf ?? "") ? (query.tf as string) : "15m";
-  // Broker (default) = our Exness candles, live price, every plan flagged and our indicator; live = TradingView's embed on their feed.
+  // Broker (default) = our Exness candles, live price, every plan flagged and the ATR Trend indicator; live = TradingView's embed on their feed.
   const view = query.view === "live" ? "live" : "broker";
   const link = (s: string, f: string, v: string) => href(lang, `/app/terminal?symbol=${s}&tf=${f}&view=${v}`);
 
-  const [chart, tickers, plans, record, news, sentiment, reading, setups, trend] = await Promise.all([
+  const [chart, tickers, plans, record, news, sentiment, reading, trend] = await Promise.all([
     view === "broker" ? getCandles(symbol, tf, undefined, TF_BARS[tf]) : Promise.resolve({ symbol, tf, candles: [] }),
     getTickers(), getSignals(200), getRecord(), getNews(), getSentiment(), getIndicators(symbol, tf === "1M" ? "1d" : tf),
-    view === "broker" ? getSetups(symbol, 1000) : Promise.resolve(null),
     view === "broker" && tf !== "1M" ? getTrend(symbol, tf, Math.min(TF_BARS[tf], 1000)) : Promise.resolve(null),
   ]);
-  // Our indicator: a dot per 15m setup; the newest one's entry/SL/TP lines while it is recent (the Pine script draws them 48 bars long).
-  // Off on 4h and longer: there many 15m setups land on the same few candles and bury the right edge in labels.
-  const chartSetups = !["4h", "1d", "1M"].includes(tf);
-  const setupMarks = (setups?.candidates ?? []).map((item) => ({ time: item.t, direction: item.direction }));
-  const recent = setups?.candidates.at(-1);
-  const setupLevels = recent && setups?.at && setups.at - recent.t <= 48 * 900 ? [
-    { label: `Z ${recent.direction} ${price(recent.entry)}`, price: recent.entry, tone: "white" as const },
-    { label: `Z SL ${price(recent.stop, recent.entry)}`, price: recent.stop, tone: "red" as const, dashed: true },
-    ...recent.targets.map((target, i) => ({ label: `Z TP${i + 1} +${target.r}R`, price: target.price, tone: "green" as const, dotted: true })),
-  ] : [];
   const info = market(symbol);
   const quote = tickers.find((item) => item.symbol === symbol);
   const stamp = record.generated_at ? Date.parse(record.generated_at) / 1000 : 0;
@@ -155,15 +143,14 @@ async function Workspace({ lang, searchParams }: { lang: Lang; searchParams: Pro
   const chartBody = view === "live" ? (
     <TradingViewWidget symbol={symbol} tf={tf} locale="en" height="100%" />
   ) : chart.candles.length > 0 ? (
-    <SignalChart key={`${symbol}-${tf}`} fill live={{ symbol, period: TF_SECONDS[tf] }} history={view === "broker" ? { symbol, tf, pageBars: TF_BARS[tf] } : undefined} candles={chart.candles} levels={[]} markers={mine.map((plan) => ({ time: plan.published_at, direction: plan.direction }))} direction="BUY" decimals={dec} watermark={k.watermark} setups={setups && chartSetups ? setupMarks : undefined} setupLevels={chartSetups ? setupLevels : undefined} trend={trend ?? undefined} labels={{ ema20: "EMA20", ema50: "EMA50", ema200: "EMA200", rsi: "RSI", setups: k.setups.pill, trend: k.atrTrend.pill }} />
+    <SignalChart key={`${symbol}-${tf}`} fill live={{ symbol, period: TF_SECONDS[tf] }} history={view === "broker" ? { symbol, tf, pageBars: TF_BARS[tf] } : undefined} candles={chart.candles} levels={[]} markers={mine.map((plan) => ({ time: plan.published_at, direction: plan.direction }))} direction="BUY" decimals={dec} watermark={k.watermark} trend={trend ?? undefined} labels={{ ema20: "EMA20", ema50: "EMA50", ema200: "EMA200", rsi: "RSI", trend: k.atrTrend.pill }} />
   ) : (
     <p className="grid h-full place-items-center p-8 text-center text-sm text-muted">{k.noCandles}</p>
   );
-  // Indicator tables, folded, stacked at the chart's top right.
-  const tables = view === "broker" && (trend?.table || setups?.table) && (
+  // Indicator table, folded, at the chart's top right.
+  const tables = view === "broker" && trend?.table && (
     <div className="absolute top-11 right-20 z-[2] hidden flex-col items-end gap-1.5 lg:flex">
       {trend?.table && <TrendTable data={trend} labels={k.atrTrend} />}
-      {setups?.table && <SetupTable data={setups} labels={k.setups} />}
     </div>
   );
   const chartNode = <>{chartBody}{eventPill}{tables}</>;

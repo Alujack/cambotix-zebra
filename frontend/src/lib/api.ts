@@ -130,17 +130,6 @@ export type Sentiment = { crypto_fear_greed: { value: number; label: string; tim
 export const getSentiment = () => get<Sentiment>("/sentiment", { crypto_fear_greed: null });
 export const getLedger = (after = 0) => get<LedgerRow[]>(`/ledger?after=${after}`, []);
 
-// Our own indicator (tradingview/gold_setups.pine) computed on the broker's candles by web/setups.py.
-export type SetupCandidate = { t: number; bar_time: number; direction: "BUY" | "SELL"; entry: number; stop: number; risk: number; risk_atr: number; basis: string; targets: { r: number; price: number }[] };
-export type SetupRow = { reading: string | number; status: string; ok: boolean };
-export type Setups = {
-  symbol: string; tf: "15m"; model: "classic"; name: string; bars: number; at: number | null; bar_time: number | null;
-  rules: { min_adx: number; min_atr_percent: number; max_atr_percent: number; filter_sessions: boolean; tp_r_multiples: string };
-  candidates: SetupCandidate[];
-  table: { trend: SetupRow; rsi: SetupRow; macd_hist: SetupRow; adx: SetupRow; atr_percent: SetupRow; session: SetupRow; setup: SetupRow & { buy_failures: string[]; sell_failures: string[] } } | null;
-};
-export const getSetups = (symbol: string, bars = 300) => get<Setups | null>(`/setups/${symbol}?bars=${bars}`, null);
-
 // The ATR Trend Confluence System (tradingview/atr_trend_confluence.pine) computed on the broker's candles by web/trend.py.
 export type TrendFlip = { t: number; bar_time: number; direction: "BUY" | "SELL"; price: number; trail: number; atr: number; blocked_by: string[]; passed: boolean };
 export type TrendRow = { reading: string | number; status: string; ok: boolean };
