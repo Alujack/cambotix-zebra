@@ -103,7 +103,7 @@ def render(stats: dict, analysis: str | None, reason: str | None) -> str:
         lines += ['', 'DATA'] + ['⚠️ ' + note for note in stats['data_notes']]
     lines.append('')
     if analysis:
-        lines += ['AI ANALYSIS (OpenAI; numbers above are computed by code)', analysis]
+        lines += [f'AI ANALYSIS ({openai_client.name()}; numbers above are computed by code)', analysis]
     else:
         lines.append(f'AI analysis unavailable ({reason}). The statistics above are complete.')
     lines += ['', '⚠️ Suggestions are hypotheses to backtest, not trading instructions.']
@@ -118,7 +118,7 @@ def interpret(ref: str, stats: dict) -> tuple[str | None, str | None]:
     except usage.BudgetRefused as refused:
         return None, refused.code.replace('_', ' ') + ' reached'
     except CloudAIError as error:
-        return None, 'OpenAI not configured' if error.code == 'not_configured' else error.code
+        return None, f'{openai_client.name()} not configured' if error.code == 'not_configured' else error.code
     text = openai_client.output_text(data)
     return (text[:2000], None) if text else (None, 'empty answer')
 

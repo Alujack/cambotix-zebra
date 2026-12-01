@@ -1,6 +1,6 @@
 """One authorized message in, one reply out:
 /command -> code (free) · free text -> local model sorts it -> COMMAND (code) | SIMPLE (local model, free)
-| DEEP (OpenAI with read-only tools, paid, budget-checked). There is no automatic swap between models: when one
+| DEEP (cloud AI: OpenAI or Gemini, with read-only tools, paid, budget-checked). There is no automatic swap between models: when one
 is unavailable the reply says so instead of silently moving work (and cost) to the other."""
 import json
 import time
@@ -47,7 +47,7 @@ def deep_reply(question: str, history: list[dict]) -> tuple[str, bool]:
                 'See /cost. The commands keep working.'), False
     except CloudAIError as error:
         if error.code == 'not_configured':
-            return '🧠 Deep analysis is off: OpenAI is not configured (OPENAI_API_KEY / OPENAI_MODEL).', False
+            return f'🧠 Deep analysis is off: {openai_client.name()} is not configured ({openai_client.configured()[1]}).', False
         return f'🧠 Deep analysis is unavailable right now ({error.code}). Try again later, or use /record.', False
     return f'🧠 DEEP ANALYSIS\n\n{text}\n\n⚠️ Analysis of past records, not a trading instruction.', True
 
@@ -70,7 +70,8 @@ def handle(chat_id: str, text: str) -> tuple[str, str]:
             if not argument:
                 ready, _ = openai_client.configured()
                 if not ready:
-                    return '🧠 Deep analysis is off: OpenAI is not configured yet. Everything else works.', 'command'
+                    return (f'🧠 Deep analysis is off: {openai_client.name()} is not configured yet. '
+                            'Everything else works.'), 'command'
                 return ui.DEEP_PROMPT + '\n\n' + ui.DEEP_EXAMPLES, 'command'
             return converse(chat_id, argument, 'DEEP')
         if name in commands.COMMANDS:

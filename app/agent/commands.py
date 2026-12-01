@@ -112,14 +112,14 @@ def cost_text(conn, _argument: str = '') -> str:
         f'Monthly budget: ${data["budget"]:.2f}', f'Safety reserve: ${data["reserve"]:.2f}',
         f'Available: ${data["available"]:.2f}', '', 'OLLAMA (local)',
         f'Requests this month: {data["ollama_month"]["requests"]:,} ({data["ollama_month"]["ok"]:,} ok) · cost $0.00', '',
-        'Estimates from token counts × OPENAI_PRICE_*; check the OpenAI billing page for billed amounts.'])
+        f'Estimates from token counts × OPENAI_PRICE_*; check the {openai_client.name()} billing page for billed amounts.'])
 
 
 def status_text(conn, _argument: str = '') -> str:
     local_ok, local_detail = ollama.available()
     cloud_ok, cloud_detail = openai_client.configured()
     lines = ['🩺 ZEBRA STATUS', '✅ Database: ok', f'{"✅" if local_ok else "❌"} Ollama: {local_detail}',
-             f'{"✅" if cloud_ok else "⚪"} OpenAI: {cloud_detail if cloud_ok else cloud_detail + " (deep analysis off)"}']
+             f'{"✅" if cloud_ok else "⚪"} {openai_client.name()}: {cloud_detail if cloud_ok else cloud_detail + " (deep analysis off)"}']
     for row in usage.health(conn):
         rate = row['ok'] / row['calls'] * 100 if row['calls'] else 0
         latency = f', avg {int(row["avg_ms"])} ms' if row['avg_ms'] is not None else ''

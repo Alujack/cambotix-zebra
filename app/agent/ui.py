@@ -26,7 +26,7 @@ MENU = [('help', 'What I can do'), ('open', 'Open trades'), ('price', 'Latest pr
 DEEP_PROMPT = '🧠 What should I investigate? Reply to this message with your question.'
 DEEP_REPLY = {'force_reply': True, 'input_field_placeholder': 'e.g. why are London trades losing?'}
 DEEP_EXAMPLES = ('Examples:\n• Why are London trades losing this month?\n• Compare New York and London results\n'
-                 '• Do trades with cautions do worse?\n\nDeep analysis uses OpenAI (paid, counted in /cost).')
+                 '• Do trades with cautions do worse?\n\nDeep analysis uses cloud AI (counted in /cost).')
 
 HELP = '''🦓 Hi! I'm your Zebra trading assistant.
 
@@ -37,7 +37,7 @@ Tap a button below, or just ask in your own words:
 
 📂 Open trades · 💹 Price · 📊 Results
 📡 Signals · 📰 News · 🩺 Status · 💰 AI cost
-🧠 Deep analysis: I investigate your records and explain why (paid, OpenAI)
+🧠 Deep analysis: I investigate your records and explain why (cloud AI)
 
 Simple questions and all buttons are free (local AI). I only read your records: I never place, change or close trades.
 Type / for the full command menu. /forget clears our chat memory.'''
