@@ -11,6 +11,7 @@ import httpx
 import psycopg
 
 from app.agent import jobs, memory, router, telegram, ui, weekly
+from app.ai import chart_signal
 from app.db import database
 
 log = logging.getLogger('zebra.agent')
@@ -138,6 +139,12 @@ def work() -> dict:
             result['answered'] += 1
             if time.monotonic() - started > 150:
                 break
+    try:
+        # Gemini reads the chart after each ATR Trend flip; before the notes, so a fresh candle is never kept waiting.
+        result['chart'] = chart_signal.watch()
+    except Exception:
+        log.exception('chart_watch_failed')
+        result['chart'] = {'status': 'error'}
     while time.monotonic() - started < 120 and result['jobs'] < 3:
         if jobs.run_one()['status'] == 'idle':
             break

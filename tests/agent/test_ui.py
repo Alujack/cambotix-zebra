@@ -4,7 +4,7 @@ from app.agent.commands import COMMANDS
 
 def test_every_button_maps_to_something_the_router_handles():
     for label, command, _ in ui.BUTTONS:
-        assert command in COMMANDS or command in ('help', 'ask_deep'), label
+        assert command in COMMANDS or command in ('help', 'ask_deep', 'analyze'), label
     rows = ui.KEYBOARD['keyboard']
     assert all(len(row) <= 2 for row in rows) and sum(len(row) for row in rows) == len(ui.BUTTONS)
 

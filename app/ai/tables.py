@@ -85,6 +85,25 @@ CREATE TABLE IF NOT EXISTS agent_messages (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS agent_messages_chat_idx ON agent_messages (chat_id, id);
+-- Gemini's reading of the chart (app.ai.chart_signal): one row per closed bar and source. 'flip' rows come from the
+-- ATR Trend watcher and may have posted a 'gemini' setup (event_id); 'on_demand' rows answer the website and /analyze.
+CREATE TABLE IF NOT EXISTS chart_analyses (
+    id bigserial PRIMARY KEY,
+    symbol text NOT NULL,
+    tf text NOT NULL,
+    bar_t bigint NOT NULL,
+    source text NOT NULL CHECK (source IN ('flip', 'on_demand')),
+    status text NOT NULL CHECK (status IN ('running', 'done', 'failed')),
+    model text,
+    decision text,
+    result jsonb,
+    event_id text,
+    error_code text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (symbol, tf, bar_t, source)
+);
+CREATE INDEX IF NOT EXISTS chart_analyses_created_idx ON chart_analyses (source, created_at);
 '''
 
 

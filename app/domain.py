@@ -24,7 +24,9 @@ CRT_FIELDS = ('range_high', 'range_low', 'sweep_level', 'entry', 'stop', 'target
 ICT_FIELDS = ('sweep_level', 'mss_level', 'fvg_high', 'fvg_low', 'entry', 'stop', 'target_liquidity')
 EMA_FIELDS = ('ema20', 'ema50', 'ema200', 'swing_high', 'swing_low', 'entry', 'stop', 'target_liquidity')
 MSS_FIELDS = ('sweep_level', 'mss_level', 'entry', 'stop', 'target_liquidity')
-MODEL_FIELDS = {'classic': CLASSIC_FIELDS, 'crt': CRT_FIELDS, 'ict': ICT_FIELDS, 'ema': EMA_FIELDS, 'mss': MSS_FIELDS}
+GEMINI_FIELDS = ('entry', 'stop', 'target_liquidity', 'confidence')
+MODEL_FIELDS = {'classic': CLASSIC_FIELDS, 'crt': CRT_FIELDS, 'ict': ICT_FIELDS, 'ema': EMA_FIELDS, 'mss': MSS_FIELDS,
+                'gemini': GEMINI_FIELDS}
 NUMERIC_FIELDS = ('price', 'atr', 'ema20', 'ema50', 'ema200', 'rsi', 'macd_hist', 'adx', 'swing_high', 'swing_low',
                   'sweep_level', 'range_high', 'range_low', 'entry', 'stop', 'target_liquidity', 'mss_level',
                   'fvg_high', 'fvg_low')
@@ -49,14 +51,17 @@ class Signal(BaseModel):
               (buy) or swing_high (sell), market `entry` at the trigger close, `stop` beyond the pullback;
     mss     = liquidity sweep + market structure shift on 1h: a wick through the last swing (swing_low for a buy,
               swing_high for a sell; the wick is sweep_level) that closed back, then a displacement close through
-              the opposing swing (mss_level); market `entry` at that close, `stop` beyond the sweep wick."""
+              the opposing swing (mss_level); market `entry` at that close, `stop` beyond the sweep wick;
+    gemini  = Gemini read the broker chart (candles, ATR Trend, indicators, news) after an ATR Trend flip and proposed
+              a market `entry` at the close, a `stop` and one target (target_liquidity), with its `confidence` and
+              `reasoning`; app.ai.chart_signal posts it and gemini_rules checks every level."""
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
     event_id: str = Field(min_length=1, max_length=180, pattern=r'^[A-Za-z0-9_.:\-]+$')
     symbol: str = Field(min_length=3, max_length=20, pattern=r'^[A-Z0-9]+$')
     timeframe: Literal['1m', '5m', '15m', '1h', '4h', '1d']
     bar_time: int = Field(gt=0, strict=True)
     signal: Literal['BUY_SETUP', 'SELL_SETUP']
-    model: Literal['classic', 'crt', 'ict', 'ema', 'mss'] = 'classic'
+    model: Literal['classic', 'crt', 'ict', 'ema', 'mss', 'gemini'] = 'classic'
     price: float = Field(gt=0)
     atr: float = Field(gt=0)
     # classic indicator model
@@ -81,6 +86,9 @@ class Signal(BaseModel):
     fvg_low: float | None = Field(default=None, gt=0)
     swept_name: str | None = Field(default=None, max_length=24, pattern=NAME_PATTERN)
     target_name: str | None = Field(default=None, max_length=24, pattern=NAME_PATTERN)
+    # Gemini model: its conviction (0-100, not a win probability) and its short explanation (plain text, shown as is)
+    confidence: int | None = Field(default=None, ge=0, le=100, strict=True)
+    reasoning: str | None = Field(default=None, max_length=900)
 
     @field_validator('symbol', mode='before')
     @classmethod
@@ -127,6 +135,8 @@ class Signal(BaseModel):
             raise ValueError('ema setups are 1m only')
         if self.model == 'mss' and self.timeframe != '1h':
             raise ValueError('mss setups are 1h only')
+        if self.model == 'gemini' and self.timeframe not in ('5m', '15m', '1h'):
+            raise ValueError('gemini setups are 5m, 15m or 1h')
         if self.model == 'mss' and (self.swing_low if self.signal == 'BUY_SETUP' else self.swing_high) is None:
             raise ValueError('mss setup is missing the swept swing (swing_low for a buy, swing_high for a sell)')
         return self
@@ -338,7 +348,41 @@ def mss_rules(signal: Signal) -> list[str]:
     return reasons
 
 
-MODEL_RULES = {'classic': classic_rules, 'crt': crt_rules, 'ict': ict_rules, 'ema': ema_rules, 'mss': mss_rules}
+def gemini_symbols() -> set[str]:
+    """Symbols Gemini may signal on (GEMINI_SYMBOLS). A forward test with no backtest behind it."""
+    return {item.strip().upper() for item in os.getenv('GEMINI_SYMBOLS', 'XAUUSD').split(',') if item.strip()}
+
+
+def gemini_rules(signal: Signal) -> list[str]:
+    """Gemini proposes, code checks: an enabled symbol on a weekday candle (24/7 symbols excepted), a market entry at
+    the close, the stop on the losing side 0.5-4 ATR away, the target on the winning side at least GEMINI_MIN_RR away,
+    and a confidence of at least GEMINI_MIN_CONFIDENCE."""
+    reasons = []
+    buy = signal.signal == 'BUY_SETUP'
+    if signal.symbol not in gemini_symbols():
+        reasons.append('gemini_not_enabled_for_symbol')
+    if signal.symbol not in session_exempt_symbols() and \
+            datetime.fromtimestamp(signal.bar_time - signal.bar_seconds, timezone.utc).weekday() >= 5:
+        reasons.append('weekend_candle')
+    if not math.isclose(signal.entry, signal.price, rel_tol=1e-9):
+        reasons.append('entry_not_at_close')
+    risk = (signal.entry - signal.stop) if buy else (signal.stop - signal.entry)
+    if risk <= 0:
+        reasons.append('stop_on_wrong_side')
+    elif risk < 0.5 * signal.atr:
+        reasons.append('stop_too_tight')
+    elif risk > 4 * signal.atr:
+        reasons.append('stop_too_wide')
+    reward = (signal.target_liquidity - signal.entry) if buy else (signal.entry - signal.target_liquidity)
+    if risk <= 0 or reward / risk < float(os.getenv('GEMINI_MIN_RR', '1.5')) - 1e-3:
+        reasons.append('target_too_close')
+    if signal.confidence < int(os.getenv('GEMINI_MIN_CONFIDENCE', '60')):
+        reasons.append('low_confidence')
+    return reasons
+
+
+MODEL_RULES = {'classic': classic_rules, 'crt': crt_rules, 'ict': ict_rules, 'ema': ema_rules, 'mss': mss_rules,
+               'gemini': gemini_rules}
 
 
 def technical_rules(signal: Signal, now: float | None = None) -> list[str]:
@@ -411,6 +455,9 @@ MODEL_INPUTS = {
             'close through the opposing swing (mss_level) that is the market entry, the stop beyond the sweep wick, '
             'the target (the next swing or a fixed R), and ATR (1h). Judge whether these elements are coherent for '
             'the fixed direction.'),
+    'gemini': ('Evaluate only the supplied plan another model proposed from the chart: the market entry at the close, '
+               'the stop, the single target, ATR, its confidence and its stated reasoning. Judge whether the plan is '
+               'coherent for the fixed direction.'),
 }
 
 
@@ -456,6 +503,12 @@ def trade_plan(signal: Signal) -> dict:
         extreme = signal.swing_low if buy else signal.swing_high
         return {'entry': entry, 'entry_note': 'market at the trigger candle close', 'stop': signal.stop, 'risk': distance,
                 'risk_atr': distance / signal.atr, 'basis': f'beyond the pullback {"low" if buy else "high"} {extreme:g}',
+                'targets': [(round(reward_r, 2), signal.target_liquidity, signal.target_name or '')]}
+    if signal.model == 'gemini':
+        entry, distance = signal.price, abs(signal.price - signal.stop)
+        reward_r = abs(signal.target_liquidity - entry) / distance if distance else 0.0
+        return {'entry': entry, 'entry_note': 'market at the candle close', 'stop': signal.stop, 'risk': distance,
+                'risk_atr': distance / signal.atr, 'basis': 'placed by Gemini from the chart',
                 'targets': [(round(reward_r, 2), signal.target_liquidity, signal.target_name or '')]}
     if signal.model == 'mss':
         entry, distance = signal.price, abs(signal.price - signal.stop)
@@ -508,6 +561,10 @@ def rule_support(signal: Signal) -> list[str]:
                 f'{signal.price:g} through the previous candle',
                 f'Target: {signal.target_name or "TP1"} at {signal.target_liquidity:g}',
                 f'Session: {", ".join(active) if active else "outside London/New York hours"}', news_line(signal)]
+    if signal.model == 'gemini':
+        return [f'Gemini confidence {signal.confidence}/100 (its own conviction, not a win probability)',
+                *[line.strip() for line in (signal.reasoning or '').split('\n') if line.strip()][:4],
+                f'Target: {signal.target_liquidity:g}', volatility, news_line(signal)]
     if signal.model == 'mss':
         swept = signal.swing_low if buy else signal.swing_high
         return [f'Sweep: an H1 wick took the last swing {"low" if buy else "high"} {swept:g} to {signal.sweep_level:g} '
@@ -554,7 +611,7 @@ def cautions(signal: Signal, events: list | None = None) -> list[str]:
     plan = trade_plan(signal)
     low, high = float(os.getenv('MIN_ATR_PERCENT', '0.02')), float(os.getenv('MAX_ATR_PERCENT', '0.5'))
     atr_percent = signal.atr / signal.price * 100
-    if signal.model in ('ict', 'ema', 'mss'):
+    if signal.model in ('ict', 'ema', 'mss', 'gemini'):
         pass                      # 5m/1m/1h ATR is not on the 15m percent band's scale; those backtests used no volatility filter
     elif atr_percent >= 0.85 * high:
         found.append(f'High volatility: ATR {atr_percent:.2f}% is near the {high:g}% limit; expect wide swings')
@@ -623,6 +680,9 @@ def plain_reason(signal: Signal) -> str:
         extreme = signal.swing_low if buy else signal.swing_high
         return (f'1m {"uptrend" if buy else "downtrend"} (EMA20/50/200 stacked): price pulled back into EMA20 '
                 f'({extreme:g}) and resumed. Quick {"buy" if buy else "sell"} for {signal.target_name or "the target"}.')
+    if signal.model == 'gemini':
+        first = (signal.reasoning or '').strip().split('\n')[0]
+        return f'Gemini read the {signal.timeframe} chart after an ATR Trend flip ({signal.confidence}/100): {first}'
     if signal.model == 'mss':
         swept = signal.swing_low if buy else signal.swing_high
         return (f'an H1 wick swept the last swing {"low" if buy else "high"} ({swept:g}) and closed back, then a strong '
@@ -651,7 +711,7 @@ def compact_text(signal: Signal, status: str, reasons: list[str], ledger_seq: in
     buy = signal.signal == 'BUY_SETUP'
     decimals = 2 if signal.price >= 100 else 5
     tag = {'crt': 'CRT', 'ict': 'ICT · forward test', 'ema': 'EMA scalp · forward test',
-           'mss': 'Sweep+MSS · forward test'}.get(signal.model, 'Classic')
+           'mss': 'Sweep+MSS · forward test', 'gemini': 'Gemini · forward test'}.get(signal.model, 'Classic')
     structural = not [code for code in reasons if code not in AI_STAGE_CODES]
     lines = ['🧪 TEST SIGNAL (made-up prices)'] if synthetic(signal.event_id) else []
     head = f'{"🟢 BUY" if buy else "🔴 SELL"} {signal.symbol} · {tag} {signal.timeframe}'
@@ -705,7 +765,7 @@ def notification_text(signal: Signal, status: str, analysis: dict | None, reason
     decimals = 2 if signal.price >= 100 else 5
     icon = {'approved': '✅', 'rejected': '❌', 'error': '⚠️'}.get(status, '•')
     tag = {'crt': 'CRT', 'ict': 'ICT forward test', 'ema': 'EMA scalp forward test',
-           'mss': 'Sweep+MSS forward test'}.get(signal.model, 'classic')
+           'mss': 'Sweep+MSS forward test', 'gemini': 'Gemini forward test'}.get(signal.model, 'classic')
     lines = [f'{"🟢" if buy else "🔴"} {direction} {signal.symbol} {signal.timeframe} [{tag}] | {icon} {status.upper()}'
              + (' (manual review)' if status == 'approved' else ''),
              f'Event: {signal.event_id}',

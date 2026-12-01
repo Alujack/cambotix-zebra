@@ -22,6 +22,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from app import ledger, news
+from app.ai import chart_signal
 from app.db import connect, readonly
 from app.domain import SYNTHETIC_PREFIXES
 from web import trend as trend_engine
@@ -314,6 +315,16 @@ def trend(symbol: str, tf: str = Query('5m'), to: int | None = None, bars: int =
 
 def allowed() -> set[str]:
     return {s.strip().upper() for s in os.getenv('SYMBOLS', 'XAUUSD').split(',') if s.strip()}
+
+
+@app.get('/analysis/{symbol}')
+def analysis(symbol: str, tf: str = Query('15m')):
+    """Gemini's reading of the newest closed candle (BUY / SELL / WAIT with levels and reasons). The one endpoint
+    here that can call a paid model: cached per closed candle and capped per day (GEMINI_ANALYZE_DAILY_LIMIT), and it
+    writes only its own chart_analyses row. Commentary, never a published plan."""
+    if symbol.upper() not in allowed():
+        raise HTTPException(404, 'Unknown symbol')
+    return chart_signal.analyze(symbol, tf)
 
 
 @app.get('/tickers')

@@ -91,6 +91,12 @@ def community_chat() -> str:
     return os.getenv('TELEGRAM_COMMUNITY_CHAT_ID', '').strip()
 
 
+def community_models_excluded() -> set[str]:
+    """Models whose plans stay in the private chat (COMMUNITY_EXCLUDE_MODELS, default gemini): forward tests that have
+    no record yet. They are still recorded and graded like every other plan."""
+    return {item.strip().lower() for item in os.getenv('COMMUNITY_EXCLUDE_MODELS', 'gemini').split(',') if item.strip()}
+
+
 def finish(signal: Signal, status: str, analysis: Analysis | None, reasons: list[str], error_code=None):
     data = analysis.model_dump() if analysis else None
     with database() as conn:
@@ -114,7 +120,7 @@ def finish(signal: Signal, status: str, analysis: Analysis | None, reasons: list
             ON CONFLICT DO NOTHING''', (signal.event_id, notification_text(signal, status, data, reasons, ledger_seq=seq,
                                                                          warnings=warnings),
                                         'pending' if telegram_enabled() else 'disabled'))
-        if seq is not None and community_chat():
+        if seq is not None and community_chat() and signal.model not in community_models_excluded():
             # Only real, approved, recorded setups reach the community; tests and rejections stay private.
             queue_message(conn, f'community:signal:{signal.event_id}', 'signal', 'community',
                           notification_text(signal, status, data, reasons, ledger_seq=seq, warnings=warnings,
@@ -341,7 +347,7 @@ def grade():
                                       {k: v for k, v in event.items() if k not in ('kind', 'time')})
                     text = ledger.result_text(plan, new, item['seq'])
                     queue_message(conn, f'result:{item["event_id"]}:{new[-1]["kind"]}', 'result', 'private', text)
-                    if community_chat():
+                    if community_chat() and plan['model'] not in community_models_excluded():
                         queue_message(conn, f'community:result:{item["event_id"]}:{new[-1]["kind"]}', 'result',
                                       'community', text)
                     if new[-1]['kind'] == 'closed' and jobs.trade_notes_enabled() and not synthetic(item['event_id']):

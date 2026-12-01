@@ -8,7 +8,8 @@ BUTTONS = [
     ('📊 This week', 'record', '7'), ('📊 Last 30 days', 'record', '30'),
     ('📡 Signals', 'signals', '5'), ('📰 News', 'news', ''),
     ('🩺 Status', 'status', ''), ('💰 AI cost', 'cost', ''),
-    ('🧠 Deep analysis', 'ask_deep', ''), ('❓ Help', 'help', ''),
+    ('🤖 Gemini chart read', 'analyze', ''), ('🧠 Deep analysis', 'ask_deep', ''),
+    ('❓ Help', 'help', ''),
 ]
 BY_LABEL = {label: (command, argument) for label, command, argument in BUTTONS}
 
@@ -20,7 +21,8 @@ KEYBOARD = {'keyboard': [[{'text': label} for label, _, _ in BUTTONS[index:index
 MENU = [('help', 'What I can do'), ('open', 'Open trades'), ('price', 'Latest price, e.g. /price XAUUSD'),
         ('record', 'Performance, e.g. /record 30'), ('signals', 'Recent signals, e.g. /signals 5'),
         ('news', 'High-impact news, next 24 h'), ('status', 'System health'), ('cost', 'AI spending and budget'),
-        ('deep', 'Deep analysis: /deep <question>'), ('forget', 'Clear chat memory')]
+        ('analyze', 'Gemini reads the chart: /analyze XAUUSD 15m'), ('deep', 'Deep analysis: /deep <question>'),
+        ('forget', 'Clear chat memory')]
 
 # The deep-question prompt. Telegram returns it as `reply_to_message`, which marks the answer as a deep question.
 DEEP_PROMPT = '🧠 What should I investigate? Reply to this message with your question.'
@@ -37,6 +39,7 @@ Tap a button below, or just ask in your own words:
 
 📂 Open trades · 💹 Price · 📊 Results
 📡 Signals · 📰 News · 🩺 Status · 💰 AI cost
+🤖 /analyze XAUUSD 15m: Gemini reads the live chart and says BUY, SELL or WAIT
 🧠 Deep analysis: I investigate your records and explain why (cloud AI)
 
 Simple questions and all buttons are free (local AI). I only read your records: I never place, change or close trades.

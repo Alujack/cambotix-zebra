@@ -156,13 +156,15 @@ def plan_record(signal: Signal, published_at: int, warnings: list[str] | None = 
         hold = int(os.getenv('EMA_MAX_HOLD_MINUTES', '45'))
     elif signal.model == 'mss':
         hold = int(os.getenv('MSS_MAX_HOLD_HOURS', '120')) * 60
+    elif signal.model == 'gemini':
+        hold = int(os.getenv('GEMINI_MAX_HOLD_MINUTES', '480'))
     else:
         hold = int(os.getenv('MAX_HOLD_MINUTES', '1440'))
     limit = signal.model == 'ict'
     if limit:
         expiry = os.getenv('ICT_ENTRY_EXPIRY_MINUTES', '120')
     else:
-        expiry = '5' if signal.model in ('ema', 'mss') else os.getenv('ENTRY_EXPIRY_MINUTES', '120')
+        expiry = '5' if signal.model in ('ema', 'mss', 'gemini') else os.getenv('ENTRY_EXPIRY_MINUTES', '120')
     return {'symbol': signal.symbol, 'model': signal.model, 'timeframe': signal.timeframe,
             'session': session_label(signal.symbol, signal.model, signal.bar_time, signal.bar_seconds), 'cautions': warnings or [],
             'direction': 'BUY' if signal.signal == 'BUY_SETUP' else 'SELL', 'bar_time': signal.bar_time,

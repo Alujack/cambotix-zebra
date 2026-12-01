@@ -6,7 +6,7 @@ import json
 import time
 
 from app.agent import commands, deep, memory, tools, ui
-from app.ai import ollama, openai_client, prompts, usage
+from app.ai import chart_signal, ollama, openai_client, prompts, usage
 from app.ai.classifier import route_question
 from app.ai.openai_client import CloudAIError
 from app.db import database, readonly
@@ -66,6 +66,11 @@ def handle(chat_id: str, text: str) -> tuple[str, str]:
             with database() as conn:
                 memory.forget(conn, chat_id)
             return '🧹 Conversation memory cleared.', 'command'
+        if name in ('analyze', 'analyse'):
+            # '/analyze', '/analyze EURUSD', '/analyze XAUUSD 1h': Gemini reads the newest closed candle (cached per candle).
+            words = argument.split()
+            symbol = words[0] if words else (chart_signal.symbols() or ['XAUUSD'])[0]
+            return chart_signal.text(chart_signal.analyze(symbol, words[1] if len(words) > 1 else chart_signal.timeframe())), 'command'
         if name in ('deep', 'ask_deep'):
             if not argument:
                 ready, _ = openai_client.configured()

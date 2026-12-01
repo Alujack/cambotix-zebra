@@ -59,8 +59,10 @@ def configured() -> tuple[bool, str]:
 
 
 def respond(job_id: str, job: str, instructions: str, items: list, tools: list | None = None,
-            tool_choice: str = 'auto', max_output_tokens: int | None = None, timeout: float | None = None) -> dict:
-    """One request, returned in Responses API shape. Raises usage.BudgetRefused (no request sent) or CloudAIError."""
+            tool_choice: str = 'auto', max_output_tokens: int | None = None, timeout: float | None = None,
+            schema: dict | None = None) -> dict:
+    """One request, returned in Responses API shape. `schema` asks for JSON matching it (structured output).
+    Raises usage.BudgetRefused (no request sent) or CloudAIError."""
     ready, detail = configured()
     if not ready:
         raise CloudAIError('not_configured')
@@ -70,6 +72,8 @@ def respond(job_id: str, job: str, instructions: str, items: list, tools: list |
         url = f'{os.getenv("GEMINI_BASE_URL", GEMINI_URL).rstrip("/")}/models/{model()}:generateContent'
         headers = {'x-goog-api-key': os.environ['GEMINI_API_KEY'].strip()}
         body = gemini_request(instructions, items, tools, tool_choice, max_output_tokens)
+        if schema:
+            body['generationConfig'].update(responseMimeType='application/json', responseJsonSchema=schema)
     else:
         url = os.getenv('OPENAI_BASE_URL', 'https://api.openai.com/v1').rstrip('/') + '/responses'
         headers = {'Authorization': 'Bearer ' + os.environ['OPENAI_API_KEY'].strip()}
@@ -81,6 +85,8 @@ def respond(job_id: str, job: str, instructions: str, items: list, tools: list |
             body.update(reasoning={'effort': effort}, include=['reasoning.encrypted_content'])
         if tools:
             body.update(tools=tools, tool_choice=tool_choice)
+        if schema:
+            body['text'] = {'format': {'type': 'json_schema', 'name': 'answer', 'schema': schema, 'strict': True}}
     amount = usage.reservation(len(instructions) + len(json.dumps(items)) + len(json.dumps(tools or [])),
                                max_output_tokens)
     usage_id = usage.reserve(job_id, job, model(), amount)
