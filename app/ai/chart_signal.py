@@ -146,7 +146,16 @@ def ask(job_id: str, job: str, facts: dict) -> dict:
                                                                          separators=(',', ':'), default=str)}],
                                  max_output_tokens=int(os.getenv('GEMINI_SIGNAL_MAX_OUTPUT_TOKENS', '2000')),
                                  schema=SCHEMA)
-    answer = json.loads(openai_client.output_text(data))
+    raw = openai_client.output_text(data).strip()
+    if raw.startswith('```'):
+        raw = raw.strip('`').removeprefix('json').strip()       # a fenced block, despite JSON mode
+    answer = json.loads(raw)
+    if not isinstance(answer, dict):
+        raise ValueError('invalid answer')
+    for key in ('stop', 'target'):
+        if not isinstance(answer.get(key) or 0, (int, float)) or isinstance(answer.get(key), bool):
+            raise ValueError('invalid answer')
+        answer[key] = float(answer.get(key) or 0)
     if answer.get('decision') not in ('BUY', 'SELL', 'WAIT') or not isinstance(answer.get('confidence'), int):
         raise ValueError('invalid answer')
     answer['reasons'] = [str(item).strip()[:220] for item in answer.get('reasons') or [] if str(item).strip()][:4]
@@ -298,9 +307,11 @@ def analyze(symbol: str, tf: str = '15m', now: float | None = None) -> dict:
             AND created_at >= to_timestamp(%s)""", (day,)).fetchone()['n']
         if used >= int(os.getenv('GEMINI_ANALYZE_DAILY_LIMIT', '40')):
             return {'status': 'daily_limit', 'detail': 'Daily on-demand analysis limit reached; it resets at midnight'}
+        # A failed earlier attempt on this candle (timeout, overload) may be retried; a running one may not.
         claimed = conn.execute('''INSERT INTO chart_analyses(symbol, tf, bar_t, source, status, model)
-            VALUES (%s,%s,%s,'on_demand','running',%s) ON CONFLICT (symbol, tf, bar_t, source) DO NOTHING RETURNING id''',
-                               (symbol, tf, bar_t, openai_client.model())).fetchone()
+            VALUES (%s,%s,%s,'on_demand','running',%s) ON CONFLICT (symbol, tf, bar_t, source)
+            DO UPDATE SET status='running', error_code=NULL, updated_at=now(), created_at=now()
+            WHERE chart_analyses.status='failed' RETURNING id''', (symbol, tf, bar_t, openai_client.model())).fetchone()
         if not claimed:
             return {'status': 'busy', 'detail': 'Gemini is reading this candle now; try again in a few seconds'}
         conn.commit()

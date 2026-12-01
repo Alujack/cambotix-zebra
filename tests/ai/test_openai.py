@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -157,3 +159,13 @@ def test_gemini_output_limit_is_incomplete_not_failed(monkeypatch, gemini):
     install(monkeypatch, openai_client, [reply])
     data = openai_client.respond('j', 'deep_question', 'x', [{'role': 'user', 'content': 'q'}])
     assert data['status'] == 'incomplete' and openai_client.output_text(data) == 'Part'
+
+
+def test_gemini_structured_answers_use_json_mode_with_the_schema_in_the_instructions(monkeypatch, gemini):
+    calls = install(monkeypatch, openai_client, [GEMINI_DONE])
+    schema = {'type': 'object', 'properties': {'decision': {'type': 'string'}}}
+    openai_client.respond('j', 'chart_signal', 'read the chart', [{'role': 'user', 'content': '{}'}], schema=schema)
+    body = calls[0]['json']
+    assert body['generationConfig']['responseMimeType'] == 'application/json'
+    assert 'responseJsonSchema' not in body['generationConfig'] and 'responseSchema' not in body['generationConfig']
+    assert body['systemInstruction']['parts'][0]['text'].endswith(json.dumps(schema, separators=(',', ':')))

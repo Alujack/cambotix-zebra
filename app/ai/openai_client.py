@@ -73,7 +73,12 @@ def respond(job_id: str, job: str, instructions: str, items: list, tools: list |
         headers = {'x-goog-api-key': os.environ['GEMINI_API_KEY'].strip()}
         body = gemini_request(instructions, items, tools, tool_choice, max_output_tokens)
         if schema:
-            body['generationConfig'].update(responseMimeType='application/json', responseJsonSchema=schema)
+            # JSON mode with the schema in the instructions: Gemini's constrained decoding (responseSchema or
+            # responseJsonSchema) hung for minutes on gemini-3-flash-preview (2026-12-01), plain JSON mode took ~3 s.
+            # Callers validate the answer themselves.
+            body['generationConfig']['responseMimeType'] = 'application/json'
+            body['systemInstruction']['parts'][0]['text'] += ('\nAnswer with one JSON object matching this JSON schema: '
+                                                              + json.dumps(schema, separators=(',', ':')))
     else:
         url = os.getenv('OPENAI_BASE_URL', 'https://api.openai.com/v1').rstrip('/') + '/responses'
         headers = {'Authorization': 'Bearer ' + os.environ['OPENAI_API_KEY'].strip()}

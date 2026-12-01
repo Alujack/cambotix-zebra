@@ -102,3 +102,18 @@ def test_on_demand_reading_is_cached_per_candle_and_capped(monkeypatch):
     assert chart_signal.analyze('EURUSD', '15m')['status'] == 'ok'
     assert chart_signal.analyze('XAUUSD', '1h')['status'] == 'daily_limit' and calls == ['XAUUSD', 'EURUSD']
     assert 'WAIT' in chart_signal.text(again) and 'not recorded' in chart_signal.text(again)
+
+
+def test_a_failed_reading_can_be_retried_on_the_same_candle(monkeypatch):
+    store_candles()
+    from app.ai.openai_client import CloudAIError
+    answers = [CloudAIError('timeout'), {'decision': 'WAIT', 'confidence': 30, 'stop': 0, 'target': 0, 'reasons': ['Quiet'], 'invalidation': ''}]
+
+    def ask(job_id, job, facts):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(chart_signal, 'ask', ask)
+    assert chart_signal.analyze('XAUUSD', '15m')['status'] == 'unavailable'
+    assert chart_signal.analyze('XAUUSD', '15m')['analysis']['decision'] == 'WAIT'
