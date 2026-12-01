@@ -96,7 +96,9 @@ def test_record_counts_only_real_setups_and_is_cached(client):
     assert client.get('/record').json()['headline']['closed'] == 2
 
 
-def test_tickers_and_ledger_and_health(client):
+def test_tickers_and_ledger_and_health(client, monkeypatch):
+    # /tickers lists only the configured SYMBOLS, so both symbols with candles below must be in it.
+    monkeypatch.setenv('SYMBOLS', 'XAUUSD,BTCUSD')
     now = int(time.time()) // 60 * 60
     with main.database() as conn:
         with conn.cursor() as cursor:
