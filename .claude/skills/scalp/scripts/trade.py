@@ -289,6 +289,8 @@ def start(max_loss_pct: float, target_pct: float, max_trades: int) -> None:
 def plan(base: str, side: str, risk_pct: float, sl_dist: float, tp_dist: float, send: bool, confirm_real: int | None,
          wait_s: int, multi: bool = False) -> None:
     a = account()
+    if a.equity <= 0:
+        stop(f'REFUSED: account {a.login} has no equity ({a.equity:.2f} {a.currency}); there is nothing to trade')
     info = resolve(base)
     tick = mt5.symbol_info_tick(info.name)
     buy = side == 'buy'
