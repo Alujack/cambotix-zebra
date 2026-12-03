@@ -1,6 +1,6 @@
 ---
 name: scalp
-description: Run a hands-on scalping session in MetaTrader 5 where Claude reads the 1-minute chart and places the trades itself, with a stop loss and take profit on every order. Works on whichever MT5 account is logged in (demo, standard or cent; the symbol suffix and lot size are worked out automatically). Use this whenever the user asks Claude to trade, scalp, "trade for me", open a position, flip or grow an account, or test Claude's trading on BTC, gold or forex in MT5, even if they do not say "scalp" or name the skill.
+description: Run a hands-on trading session in MetaTrader 5 where Claude reads the chart (1-minute scalps, or intraday entries on the 5-minute chart with the Zebra ATR Trend rows) and places the trades itself, with a stop loss and take profit on every order. Works on whichever MT5 account is logged in (demo, standard or cent; the symbol suffix and lot size are worked out automatically). Use this whenever the user asks Claude to trade, scalp, "trade for me", open a position, send trade signals, place or check a stop loss, flip or grow an account, or test Claude's trading on BTC, gold or forex in MT5, even if they do not say "scalp" or name the skill.
 ---
 
 # Scalp
@@ -129,7 +129,71 @@ Run `session` and give the user:
 
 Write in plain, short sentences; the user's first language is not English.
 
+## Intraday mode: 5-minute entries, and how to be stopped out less
+
+Use this when the user asks for intraday trades or signals instead of 1-minute scalps. It needs the Zebra stack
+running (Docker and the feeders), because the direction comes from the Zebra ATR Trend indicator:
+
+```
+python .claude/skills/scalp/scripts/guard.py scan XAUUSD EURUSD BTCUSD
+python .claude/skills/scalp/scripts/guard.py check XAUUSD buy 3641.4 8.0 9.1      # entry (or `now`), stop distance, target distance
+```
+
+`scan` prints, per market, the ATR Trend direction on 4h, 1h, 30m, 15m and 5m, the trigger made by the last closed
+5m candle, and the nearest support and resistance zones. A setup is: the 1h, 30m, 15m and 5m rows agree (BIAS BUY or
+SELL) and the candle made a trigger in that direction (BREAK beyond the last 60 minutes, or PULLBACK to the 5m EMA20
+and a close beyond the previous candle). Read the structure yourself as well; the rows lag after a sharp reversal.
+
+Run `check` on every planned trade before `trade.py plan`. It is there to fix the stop:
+
+| What `check` says | What to do |
+|---|---|
+| BLOCK | The lower timeframes disagree, or listed news is minutes away. Not a setup. |
+| WARN stop in front of a level, or stop under 1 x 5m ATR | Use the stop it prints (behind the level), pass that distance to `trade.py`, and keep the same risk percent: the lot shrinks by itself. If the target is then under 1R, move the target to the next level or skip. |
+| WARN 4h against | Weaker in the replay, not reliably. Small size. |
+| INFO lines | Context only. They never decide the trade (see below). |
+
+### What the replay test showed
+
+`scripts/guard_replay.py` replays the setup rule on past candles. On 232 setups (2026-10-15 to 2026-12-01, gold,
+EURUSD and BTC, London and New York hours, target fixed at 1.5 x the planned stop distance):
+
+| Stop | Stopped out | Reached target | Average result |
+|---|---|---|---|
+| Planned: just beyond the last four candles | 50% | 37% | +0.02R |
+| 1.3 x wider | 42% | 43% | +0.06R |
+| 1.5 x wider | 39% | 45% | +0.04R |
+| 2 x wider | 29% | 48% | +0.03R |
+| Planned, moved to breakeven at +1R | 43% | 31% | +0.02R |
+
+- **The one thing that cuts stop-outs is a wider stop with a smaller lot.** Putting it behind the level is on
+  average 1.4 x wider and does the same as any stop that much wider. The average result does not change; it is about
+  zero at every width. Fewer stops is a smoother ride, not an edge.
+- Moving the stop to breakeven at +1R trades full losses for missed targets. It is neutral. Do it if the user asks.
+- Setups where `check` found nothing (4h agreeing, no level beyond the stop) were stopped 28% of the time against
+  54% for the rest, but that is 29 trades and the rule was chosen on the same data. Treat it as a reason to prefer
+  those setups, not as proof.
+- **Lessons from a losing day that did not survive the replay:** "never enter close under a level", "never enter when
+  stretched or after a fast run", "stay out of the US data window". None of them raised the stop rate. This is why
+  they are INFO lines. Before adding any new rule to this skill, run it through `guard_replay.py` first.
+
+### Rules that are about discipline, not about the chart
+
+These were not tested, and they do not need to be: they are where the money went on 2026-12-02
+(`references/session-2026-12-02.md`).
+
+- One size rule for the whole day. A copied trade at five times the lot turns a normal loss into a quarter of the
+  account. When telling the user about a trade or signal, give the lot that matches the risk, not only the prices.
+- After a stop-out, no new trade in either direction on the same move. Wait for a new setup from `scan`.
+- Never add to a losing position, and never hold one without a stop.
+- The user often trades by hand next to the skill. Positions marked "not this skill" in `status` are theirs: leave
+  them alone, tell the user if one has no stop, and do not open a skill trade in the same symbol on top of it.
+- If the user moves a stop or closes a trade from the phone, report it and never undo it.
+
 ## Worked example
 
 `references/session-2026-11-22.md` has the first session trade by trade: what the chart showed, where each
 entry, stop and target went, and why. Read it when a setup is unclear.
+
+`references/session-2026-12-02.md` has an intraday day with five losing trades, what `guard.py check` says about
+each of them in hindsight, and the replay numbers behind the intraday rules above.
