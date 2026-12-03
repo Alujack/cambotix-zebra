@@ -43,6 +43,39 @@ always what it is (a "demo cent account" turned out to be real money).
 - **Trading disabled, or balance zero**: say so; there is nothing to trade.
 - A position that is "not this skill" belongs to the user or another tool. Leave it alone.
 
+### Know the account before sizing anything
+
+Each account has its own money per lot, spread, hours and swap, and the same lot can be worth 100 times more on
+one account than on the next (cent against standard). `status` does not show any of that. Read the sheet for the
+login that `status` printed:
+
+- `references/account-412226291.md`: Exness Standard, real USD, symbols end in `m`.
+
+If there is no sheet for the login, or the balance has changed a lot since it was written, measure it (read-only,
+about a minute, 20 days of the broker's ticks) and save a new `references/account-<login>.md` from the output:
+
+```
+py -3.13 .claude/skills/scalp/scripts/account.py                 # nine symbols; add names or --days, --equity
+```
+
+What to take from the sheet, for trades and for signals:
+
+- **What the smallest lot loses on one normal stop, as a share of the balance.** When that is more than the risk
+  you mean to take, the symbol does not fit the account: the lot cannot go below the minimum. Say so and trade a
+  symbol that fits. On a 10 USD standard account that leaves the FX majors; gold at 0.01 lot is most of the account.
+- **The smallest stop that keeps the spread at a tenth of it or less.** A tighter stop pays too much of every trade
+  to the broker.
+- **Margin does not limit size on an unlimited-leverage account** (margin is 0.00 for any lot). Nothing but the
+  trader stops a lot that the spread alone wipes out. When the user asks for a lot, work out the price move that
+  empties the account and say it before the order.
+- **The stop is one spread closer than the chart shows, and the target one spread further**, on both sides (charts
+  are bid; buys fill at the ask and sells are closed at the ask). Put a sell stop a spread plus a small buffer
+  beyond the level.
+- **The hours when the spread jumps** (on Exness FX: 21:55-23:05 UTC, the rollover, 5 to 30 times wider). Keep no
+  FX position with a normal stop open through them, and do not hold longs overnight where the swap is charged.
+- A signal for the channel carries chart prices and no money amounts, but its size line must come from the sheet
+  of the account it is traded on.
+
 ## Step 2: start the session
 
 ```
@@ -138,6 +171,11 @@ running (Docker and the feeders), because the direction comes from the Zebra ATR
 python .claude/skills/scalp/scripts/guard.py scan XAUUSD EURUSD BTCUSD
 python .claude/skills/scalp/scripts/guard.py check XAUUSD buy 3641.4 8.0 9.1      # entry (or `now`), stop distance, target distance
 ```
+
+Check that the newest 5m candle in the `scan` output is recent. The feeders ask MT5 for one account's symbol names
+(`XAUUSDc` on the cent account, `XAUUSDm` on a standard one), so after an account switch they log "unknown MT5 symbol"
+and `scan` keeps printing the same old rows with no error. `trade.py look` reads MT5 directly and is never stale; the
+fix is to reinstall the feeder tasks with the new suffix (`scripts/install_autostart.ps1`, with the user's yes).
 
 `scan` prints, per market, the ATR Trend direction on 4h, 1h, 30m, 15m and 5m, the trigger made by the last closed
 5m candle, and the nearest support and resistance zones. A setup is: the 1h, 30m, 15m and 5m rows agree (BIAS BUY or

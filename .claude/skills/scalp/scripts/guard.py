@@ -106,6 +106,15 @@ class Market:
         self.digits = 2 if self.price >= 100 else 5
         self.zones = self.build_zones()
 
+    def stale(self) -> str | None:
+        """A warning when the newest closed 5m candle is old. On 2026-12-03 the feeders asked MT5 for the cent account's
+        symbols after a switch to a standard account; the API then served the same frozen rows for 35 minutes."""
+        minutes = (self.now - self.m5[-1]['t'] - SECONDS['5m']) / 60
+        if minutes <= 12:
+            return None
+        return (f'{self.symbol}: STALE, the newest 5m candle ended {minutes:.0f} min ago. The market is closed, or the '
+                f'feeder is down or asks MT5 for another account\'s symbol name (check .local/feeder*.log). No reading.')
+
     def f(self, value: float) -> str:
         return f'{value:.{self.digits}f}'
 
@@ -285,6 +294,8 @@ def check(symbol: str, side: str, entry_text: str, sl_dist: float, tp_dist: floa
         m = Market(symbol, now)
     except ValueError as error:
         raise SystemExit(str(error))
+    if m.stale():
+        raise SystemExit(f'{m.stale()}\n  VERDICT: BLOCK: no fresh candles to judge the trade on')
     spread = None
     if entry_text == 'now':
         quote = next(q for q in get('/quotes') if q['symbol'] == m.symbol)
@@ -312,6 +323,9 @@ def scan(symbols: list[str], at: str | None) -> None:
             m = Market(symbol, now)
         except Exception as error:
             print(f'== {symbol}: scan failed ({str(error)[:90]})')
+            continue
+        if m.stale():
+            print(f'== {m.stale()}')
             continue
         dirs = m.trend()
         bias = bias_of(dirs)
