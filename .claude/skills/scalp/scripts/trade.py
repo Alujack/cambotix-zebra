@@ -10,8 +10,11 @@ the broker's server, and enforces the session limits written by `start`.
   trade.py plan SYMBOL buy|sell RISK_PCT SL_DIST TP_DIST          sizing only, sends nothing
   trade.py open SYMBOL buy|sell RISK_PCT SL_DIST TP_DIST [--wait 300] [--confirm-real LOGIN]
   trade.py trig SYMBOL buy|sell RISK_PCT SL_DIST TP_DIST LEVEL [--timeout 300] [--wait 200] [--confirm-real LOGIN]
-  trade.py wait [SECONDS]                              wait for the open trade to hit its stop or target
-  trade.py close                                       close the open trade at market
+  trade.py wait [SECONDS]                              wait for the open trades to hit their stop or target
+  trade.py close [SYMBOL]                              close the open trades at market (only SYMBOL if given)
+
+One skill trade at a time by default. `open` and `trig` take --multi to allow a second trade in a different
+symbol; the risk still open on the other trades then counts against the session floor.
   trade.py session                                     results of this session
 
 SYMBOL is the plain name (BTCUSD, XAUUSD, EURUSD); a broker suffix is found automatically.
@@ -108,6 +111,26 @@ def my_positions():
     return [p for p in (mt5.positions_get() or []) if p.magic == MAGIC]
 
 
+def open_trades(state: dict | None) -> list:
+    """Open trades recorded in the session. Older state files hold one dict or None instead of a list."""
+    recorded = state.get('open') if state else None
+    return recorded if isinstance(recorded, list) else ([recorded] if recorded else [])
+
+
+def open_risk() -> float:
+    """Money the open skill positions would still lose from the current price to their stops."""
+    total = 0.0
+    for p in my_positions():
+        if not p.sl:
+            stop(f'REFUSED: the open {p.symbol} position has no stop, so its risk cannot be counted')
+        to_stop = mt5.order_calc_profit(mt5.ORDER_TYPE_SELL if p.type else mt5.ORDER_TYPE_BUY, p.symbol, p.volume,
+                                        p.price_current, p.sl)
+        if to_stop is None:
+            stop(f'REFUSED: cannot work out the risk of the open {p.symbol} position ({mt5.last_error()})')
+        total += max(0.0, -to_stop)
+    return total
+
+
 def deals_of(ticket: int):
     now = datetime.now()
     return [d for d in (mt5.history_deals_get(now - timedelta(days=3), now + timedelta(days=3)) or [])
@@ -129,39 +152,37 @@ def report_closed(ticket: int) -> None:
     a = account()
     state = load_state()
     r_text = ''
-    if state and state.get('open') and state['open']['ticket'] == ticket:
-        risk = state['open']['risk']
+    record = next((t for t in open_trades(state) if t['ticket'] == ticket), None)
+    if record:
+        risk = record['risk']
         r_text = f' = {pnl / risk:+.2f}R'
-        state['results'].append({**state['open'], 'exit': outs[-1].price if outs else None, 'pnl': round(pnl, 2),
+        state['results'].append({**record, 'exit': outs[-1].price if outs else None, 'pnl': round(pnl, 2),
                                  'r': round(pnl / risk, 2), 'closed_by': why})
-        state['open'] = None
+        state['open'] = [t for t in open_trades(state) if t['ticket'] != ticket]
         save_state(state)
-    print(f'CLOSED by {why} at {outs[-1].price if outs else "?"} | result {pnl:+.2f} {a.currency}{r_text}')
+    symbol = deals[0].symbol if deals else (record['symbol'] if record else '?')
+    print(f'CLOSED {symbol} by {why} at {outs[-1].price if outs else "?"} | result {pnl:+.2f} {a.currency}{r_text}')
 
 
 def wait(seconds: int) -> None:
-    mine = my_positions()
-    if not mine:
-        state = load_state()
-        if state and state.get('open'):
-            report_closed(state['open']['ticket'])
-        else:
-            print('no open trade')
+    """Watch every open skill trade; report each one that closes, then what is still open."""
+    watching = {p.ticket for p in my_positions()} | {t['ticket'] for t in open_trades(load_state())}
+    if not watching:
+        print('no open trade')
         return
-    ticket, symbol = mine[0].ticket, mine[0].symbol
     end = time.time() + seconds
-    while time.time() < end:
-        if not my_positions():
+    while True:
+        live = {p.ticket for p in my_positions()}
+        for ticket in sorted(watching - live):
             report_closed(ticket)
-            return
+        watching &= live
+        if not watching or time.time() >= end:
+            break
         time.sleep(0.5)
-    p = my_positions()
-    if not p:
-        report_closed(ticket)
-        return
-    p, tick = p[0], mt5.symbol_info_tick(symbol)
-    print(f'STILL OPEN after {seconds}s: {"SELL" if p.type else "BUY"} {p.volume} {symbol} @ {p.price_open} '
-          f'sl {p.sl} tp {p.tp} | now bid {tick.bid} ask {tick.ask} | profit {p.profit:+.2f} {account().currency}')
+    for p in my_positions():
+        tick = mt5.symbol_info_tick(p.symbol)
+        print(f'STILL OPEN after {seconds}s: {"SELL" if p.type else "BUY"} {p.volume} {p.symbol} @ {p.price_open} '
+              f'sl {p.sl} tp {p.tp} | now bid {tick.bid} ask {tick.ask} | profit {p.profit:+.2f} {account().currency}')
 
 
 def frame(symbol: str, timeframe: int, count: int) -> pd.DataFrame:
@@ -258,7 +279,7 @@ def start(max_loss_pct: float, target_pct: float, max_trades: int) -> None:
         'started': datetime.now().isoformat(timespec='seconds'), 'start_equity': a.equity,
         'floor': round(a.equity * (1 - max_loss_pct / 100), 2),
         'target': round(a.equity * (1 + target_pct / 100), 2) if target_pct > 0 else None,
-        'max_trades': max_trades, 'trades': 0, 'open': None, 'results': [],
+        'max_trades': max_trades, 'trades': 0, 'open': [], 'results': [],
     }
     save_state(state)
     print(f'session started on {a.login} ({kind(a)}): equity {a.equity:.2f} {a.currency}, no trade may take it below '
@@ -266,7 +287,7 @@ def start(max_loss_pct: float, target_pct: float, max_trades: int) -> None:
 
 
 def plan(base: str, side: str, risk_pct: float, sl_dist: float, tp_dist: float, send: bool, confirm_real: int | None,
-         wait_s: int) -> None:
+         wait_s: int, multi: bool = False) -> None:
     a = account()
     info = resolve(base)
     tick = mt5.symbol_info_tick(info.name)
@@ -302,10 +323,15 @@ def plan(base: str, side: str, risk_pct: float, sl_dist: float, tp_dist: float, 
         stop(f'REFUSED: the session limit of {state["max_trades"]} trades is used up')
     if state['target'] and a.equity >= state['target']:
         stop('REFUSED: the session target is reached; trading is finished')
-    if a.equity - risk < state['floor']:
-        stop(f'REFUSED: this risk ({risk:.2f}) could take equity {a.equity:.2f} below the session floor {state["floor"]:.2f}')
-    if my_positions():
-        stop('REFUSED: a trade from this skill is already open')
+    held = my_positions()
+    if held and not multi:
+        stop('REFUSED: a trade from this skill is already open (--multi allows one position per symbol)')
+    if any(p.symbol == info.name for p in held):
+        stop(f'REFUSED: this skill already holds a {info.name} position; it never adds to one')
+    at_risk = open_risk()
+    if a.equity - at_risk - risk < state['floor']:
+        stop(f'REFUSED: this risk ({risk:.2f}) plus the risk already open ({at_risk:.2f}) could take equity '
+             f'{a.equity:.2f} below the session floor {state["floor"]:.2f}')
     if a.margin_mode != mt5.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING and mt5.positions_get(symbol=info.name):
         stop(f'REFUSED: netting account with an open {info.name} position; a new order would merge with it')
 
@@ -329,10 +355,11 @@ def plan(base: str, side: str, risk_pct: float, sl_dist: float, tp_dist: float, 
     if result is None or result.retcode != mt5.TRADE_RETCODE_DONE:
         stop(f'ORDER FAILED: {result.retcode if result else mt5.last_error()} {result.comment if result else ""}')
     time.sleep(0.3)
-    mine = my_positions()
+    mine = [p for p in my_positions() if p.symbol == info.name]
     state['trades'] += 1
-    state['open'] = {'ticket': mine[0].ticket if mine else result.order, 'symbol': info.name, 'side': side, 'lots': lots,
-                     'entry': result.price, 'sl': sl, 'tp': tp, 'risk': round(risk, 2)}
+    state['open'] = open_trades(state) + [
+        {'ticket': mine[0].ticket if mine else result.order, 'symbol': info.name, 'side': side, 'lots': lots,
+         'entry': result.price, 'sl': sl, 'tp': tp, 'risk': round(risk, 2)}]
     save_state(state)
     print(f'FILLED {side.upper()} {lots} {info.name} @ {result.price} (trade {state["trades"]}/{state["max_trades"]})')
     wait(wait_s)
@@ -351,8 +378,12 @@ def trigger(base: str, level: float, timeout: int) -> bool:
     return False
 
 
-def close() -> None:
+def close(base: str | None = None) -> None:
+    """Close the skill's positions at market: all of them, or only the one in `base`."""
+    want = re.sub(r'[a-z.]+$', '', base).upper() if base else None
     for p in my_positions():
+        if want and re.sub(r'[a-z.]+$', '', p.symbol).upper() != want:
+            continue
         info, tick = mt5.symbol_info(p.symbol), mt5.symbol_info_tick(p.symbol)
         request = {
             'action': mt5.TRADE_ACTION_DEAL, 'symbol': p.symbol, 'volume': p.volume, 'position': p.ticket,
@@ -378,8 +409,8 @@ def session() -> None:
     for i, t in enumerate(state['results'], 1):
         print(f'{i}. {t["side"].upper()} {t["lots"]} {t["symbol"]} @ {t["entry"]} sl {t["sl"]} tp {t["tp"]} -> '
               f'{t["exit"]} by {t["closed_by"]}: {t["pnl"]:+.2f} {state["currency"]} ({t["r"]:+.2f}R)')
-    if state.get('open'):
-        print(f'open: {state["open"]}')
+    for t in open_trades(state):
+        print(f'open: {t}')
     total = a.equity - state['start_equity']
     print(f'equity {state["start_equity"]:.2f} -> {a.equity:.2f} {state["currency"]} ({total:+.2f}, '
           f'{total / state["start_equity"]:+.1%}) | trades {state["trades"]}/{state["max_trades"]} | floor {state["floor"]:.2f}')
@@ -390,7 +421,8 @@ def main() -> None:
     sub = parser.add_subparsers(dest='cmd', required=True)
     sub.add_parser('status')
     sub.add_parser('session')
-    sub.add_parser('close')
+    p = sub.add_parser('close')
+    p.add_argument('symbol', nargs='?', default=None)
     p = sub.add_parser('look')
     p.add_argument('symbol', nargs='?', default='BTCUSD')
     p = sub.add_parser('start')
@@ -412,6 +444,8 @@ def main() -> None:
         if name != 'plan':
             p.add_argument('--wait', type=int, default=200)
             p.add_argument('--confirm-real', type=int, default=None)
+            p.add_argument('--multi', action='store_true',
+                           help='allow this trade while another skill trade is open in a different symbol')
     args = parser.parse_args()
 
     if not mt5.initialize():
@@ -426,14 +460,16 @@ def main() -> None:
     elif args.cmd == 'plan':
         plan(args.symbol, args.side, args.risk_pct, args.sl_dist, args.tp_dist, False, None, 0)
     elif args.cmd == 'open':
-        plan(args.symbol, args.side, args.risk_pct, args.sl_dist, args.tp_dist, True, args.confirm_real, args.wait)
+        plan(args.symbol, args.side, args.risk_pct, args.sl_dist, args.tp_dist, True, args.confirm_real, args.wait,
+             args.multi)
     elif args.cmd == 'trig':
         if trigger(args.symbol, args.level, args.timeout):
-            plan(args.symbol, args.side, args.risk_pct, args.sl_dist, args.tp_dist, True, args.confirm_real, args.wait)
+            plan(args.symbol, args.side, args.risk_pct, args.sl_dist, args.tp_dist, True, args.confirm_real, args.wait,
+                 args.multi)
     elif args.cmd == 'wait':
         wait(args.seconds)
     elif args.cmd == 'close':
-        close()
+        close(args.symbol)
     elif args.cmd == 'session':
         session()
     if args.cmd in ('open', 'trig', 'wait', 'close'):
