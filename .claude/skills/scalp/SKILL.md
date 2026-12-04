@@ -130,7 +130,19 @@ trade.py trig BTCUSD sell 2 80 95 59972 --timeout 300 --wait 200     # enter onl
 trade.py open BTCUSD sell 2 80 95 --wait 300                         # enter now
 trade.py wait 400                                                    # keep waiting for stop or target
 trade.py close                                                       # close at market
+trade.py trig XAUUSD buy 23 3.0 3.2 3737.6 --lock-at 1.5 --lock 0.3 --trail 1.2      # protect the profit while watching
 ```
+
+**Protect a winner.** Add `--lock-at D --lock L` (and `--trail T`) to `open`, `trig` and `wait`: once the trade is D in
+profit the stop goes to L beyond the entry, and with `--trail` it then follows T behind the price. The stop only moves
+closer. Use about half the stop distance for D, a little more than the spread for L, and about 0.6 x the M1 ATR for T.
+`--time-stop S` closes the trade at market when it is S seconds old and its stop is still not in profit ("fast in,
+fast out": a scalp that has gone nowhere in 3 to 4 minutes has lost its reason). The script checks the position twice
+a second; Claude cannot, so anything that must happen fast belongs in these flags, not in a later `status` call.
+The lock runs only while the command is watching, so keep calling `wait` with the same flags until the trade is closed.
+On 2026-12-04 a gold scalp was +2.26 USD (0.75R), the script was blocked in a plain `wait`, and the trade ended at
+-1.82: the user asked why it was not closed. Locking does not raise the average result (the replay found breakeven at
++1R neutral), but this user prefers a banked small win to a full target, so use it on every scalp unless told otherwise.
 
 Give the tool call a 600000 ms timeout and keep `--timeout` plus `--wait` under about 540 seconds, since one
 call cannot run longer than ten minutes. Write one short sentence to the user before each order (what and

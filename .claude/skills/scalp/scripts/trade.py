@@ -13,6 +13,10 @@ the broker's server, and enforces the session limits written by `start`.
   trade.py wait [SECONDS]                              wait for the open trades to hit their stop or target
   trade.py close [SYMBOL]                              close the open trades at market (only SYMBOL if given)
 
+`open`, `trig` and `wait` take --lock-at D [--lock L] [--trail T]: while the command is watching, once the trade is D
+in profit its stop is moved to L beyond the entry (0 = breakeven), and with --trail kept T behind the price. The stop
+only ever moves closer. It works only while the command runs; after it returns, run `wait` again with the same flags.
+
 One skill trade at a time by default. `open` and `trig` take --multi to allow a second trade in a different
 symbol; the risk still open on the other trades then counts against the session floor.
   trade.py session                                     results of this session
@@ -164,6 +168,70 @@ def report_closed(ticket: int) -> None:
     print(f'CLOSED {symbol} by {why} at {outs[-1].price if outs else "?"} | result {pnl:+.2f} {a.currency}{r_text}')
 
 
+LOCK = {'at': 0.0, 'lock': 0.0, 'trail': 0.0, 'time': 0}  # set from --lock-at / --lock / --trail / --time-stop; zero = off
+
+
+def tighten(p, new_sl: float, why: str) -> bool:
+    """Move a position's stop closer to the price. Never further away: a stop that would widen is ignored."""
+    info = mt5.symbol_info(p.symbol)
+    new_sl = round(new_sl, info.digits)
+    step = 10 * info.point  # ignore changes smaller than this, so a trailing stop is not resent on every tick
+    better = new_sl > p.sl + step if p.type == mt5.POSITION_TYPE_BUY else (p.sl == 0 or new_sl < p.sl - step)
+    if not better:
+        return False
+    result = mt5.order_send({'action': mt5.TRADE_ACTION_SLTP, 'position': p.ticket, 'symbol': p.symbol,
+                             'sl': new_sl, 'tp': p.tp})
+    if result is None or result.retcode != mt5.TRADE_RETCODE_DONE:
+        print(f'stop NOT moved ({why}): {result.comment if result else mt5.last_error()}')
+        return False
+    print(f'STOP MOVED {p.symbol} {p.sl} -> {new_sl} ({why})')
+    return True
+
+
+def send_close(p) -> bool:
+    """Send the market order that closes position `p`. The caller reports the result."""
+    info, tick = mt5.symbol_info(p.symbol), mt5.symbol_info_tick(p.symbol)
+    request = {
+        'action': mt5.TRADE_ACTION_DEAL, 'symbol': p.symbol, 'volume': p.volume, 'position': p.ticket,
+        'type': mt5.ORDER_TYPE_BUY if p.type else mt5.ORDER_TYPE_SELL, 'price': tick.ask if p.type else tick.bid,
+        'deviation': max(50, int(3 * (tick.ask - tick.bid) / info.point)), 'magic': MAGIC,
+        'type_time': mt5.ORDER_TIME_GTC,
+    }
+    fills = [f for bit, f in ((2, mt5.ORDER_FILLING_IOC), (1, mt5.ORDER_FILLING_FOK)) if info.filling_mode & bit]
+    for fill in fills + [mt5.ORDER_FILLING_RETURN]:
+        request['type_filling'] = fill
+        result = mt5.order_send(request)
+        if result is not None and result.retcode == mt5.TRADE_RETCODE_DONE:
+            return True
+    return False
+
+
+def protect() -> None:
+    """Runs twice a second while a command watches the trades.
+    Lock: once a trade is `at` in profit, put its stop `lock` beyond the entry; with `trail`, keep it that far behind price.
+    Time stop: close a trade at market when it is older than `time` seconds and has not reached the lock yet."""
+    for p in my_positions():
+        tick = mt5.symbol_info_tick(p.symbol)
+        buy = p.type == mt5.POSITION_TYPE_BUY
+        price = tick.bid if buy else tick.ask            # the side this position is closed at
+        gain = price - p.price_open if buy else p.price_open - price
+        locked = p.sl and ((p.sl > p.price_open) if buy else (p.sl < p.price_open))
+        if LOCK['time'] > 0 and not locked and tick.time - p.time >= LOCK['time']:
+            print(f'TIME STOP {p.symbol}: open {tick.time - p.time}s without reaching the lock, closing at market '
+                  f'(profit {p.profit:+.2f})')
+            send_close(p)
+            continue
+        if LOCK['at'] <= 0 or gain < LOCK['at']:
+            continue
+        sign = 1 if buy else -1
+        new_sl, why = p.price_open + sign * LOCK['lock'], f'locked {LOCK["lock"]:g} of profit'
+        if LOCK['trail'] > 0:
+            trailed = price - sign * LOCK['trail']
+            if (trailed > new_sl) if buy else (trailed < new_sl):
+                new_sl, why = trailed, f'trailing {LOCK["trail"]:g} behind price'
+        tighten(p, new_sl, why)
+
+
 def wait(seconds: int) -> None:
     """Watch every open skill trade; report each one that closes, then what is still open."""
     watching = {p.ticket for p in my_positions()} | {t['ticket'] for t in open_trades(load_state())}
@@ -178,6 +246,7 @@ def wait(seconds: int) -> None:
         watching &= live
         if not watching or time.time() >= end:
             break
+        protect()
         time.sleep(0.5)
     for p in my_positions():
         tick = mt5.symbol_info_tick(p.symbol)
@@ -386,19 +455,7 @@ def close(base: str | None = None) -> None:
     for p in my_positions():
         if want and re.sub(r'[a-z.]+$', '', p.symbol).upper() != want:
             continue
-        info, tick = mt5.symbol_info(p.symbol), mt5.symbol_info_tick(p.symbol)
-        request = {
-            'action': mt5.TRADE_ACTION_DEAL, 'symbol': p.symbol, 'volume': p.volume, 'position': p.ticket,
-            'type': mt5.ORDER_TYPE_BUY if p.type else mt5.ORDER_TYPE_SELL, 'price': tick.ask if p.type else tick.bid,
-            'deviation': max(50, int(3 * (tick.ask - tick.bid) / info.point)), 'magic': MAGIC,
-            'type_time': mt5.ORDER_TIME_GTC,
-        }
-        fills = [f for bit, f in ((2, mt5.ORDER_FILLING_IOC), (1, mt5.ORDER_FILLING_FOK)) if info.filling_mode & bit]
-        for fill in fills + [mt5.ORDER_FILLING_RETURN]:
-            request['type_filling'] = fill
-            result = mt5.order_send(request)
-            if result is not None and result.retcode == mt5.TRADE_RETCODE_DONE:
-                break
+        send_close(p)
         report_closed(p.ticket)
     if not my_positions():
         print('no open trade from this skill')
@@ -433,6 +490,7 @@ def main() -> None:
     p.add_argument('--max-trades', type=int, default=5)
     p = sub.add_parser('wait')
     p.add_argument('seconds', nargs='?', type=int, default=300)
+    lockers = [p]
     for name in ('plan', 'open', 'trig'):
         p = sub.add_parser(name)
         p.add_argument('symbol')
@@ -448,7 +506,19 @@ def main() -> None:
             p.add_argument('--confirm-real', type=int, default=None)
             p.add_argument('--multi', action='store_true',
                            help='allow this trade while another skill trade is open in a different symbol')
+            lockers.append(p)
+    for p in lockers:  # profit protection while the command is watching the trade; the stop only ever moves closer
+        p.add_argument('--lock-at', type=float, default=0.0, help='price distance in profit at which the stop is moved')
+        p.add_argument('--lock', type=float, default=0.0, help='profit to lock: the stop goes this far beyond the entry (0 = breakeven)')
+        p.add_argument('--trail', type=float, default=0.0, help='after --lock-at, keep the stop this far behind the price')
+        p.add_argument('--time-stop', type=int, default=0,
+                       help='close at market when the trade is this many seconds old and its stop is not yet in profit')
     args = parser.parse_args()
+    if getattr(args, 'lock_at', 0) > 0:
+        if args.lock >= args.lock_at:
+            raise SystemExit('--lock must be smaller than --lock-at, or the stop would sit at the price')
+        LOCK.update(at=args.lock_at, lock=args.lock, trail=args.trail)
+    LOCK['time'] = getattr(args, 'time_stop', 0)
 
     if not mt5.initialize():
         raise SystemExit(f'MT5 not reachable: {mt5.last_error()} (open MetaTrader 5, log in, and untick '
