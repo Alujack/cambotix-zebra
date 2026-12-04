@@ -436,9 +436,17 @@ def plan(base: str, side: str, risk_pct: float, sl_dist: float, tp_dist: float, 
     wait(wait_s)
 
 
-def trigger(base: str, level: float, timeout: int) -> bool:
+def trigger(base: str, level: float, timeout: int, side: str = '', breakout: bool = False) -> bool:
     info = resolve(base)
-    from_below = mt5.symbol_info_tick(info.name).bid < level
+    start = mt5.symbol_info_tick(info.name).bid
+    from_below = start < level
+    # A pullback entry waits for price to come BACK to the level: a buy level sits under the price, a sell level above it.
+    # If price is already through the level, the same command would enter on the way back out, at a worse price and with
+    # the stop inside the structure (2026-12-04: a 3732.9 pullback buy filled at 3733.62 and lost 2.16).
+    if side and not breakout and from_below == (side == 'buy'):
+        print(f'NOT PLACED: bid {start} is already {"below" if from_below else "above"} the {side} level {level}. '
+              f'Look again and set a new level (or pass --breakout to enter when price crosses it).')
+        return False
     end = time.time() + timeout
     while time.time() < end:
         bid = mt5.symbol_info_tick(info.name).bid
@@ -501,6 +509,8 @@ def main() -> None:
         if name == 'trig':
             p.add_argument('level', type=float)
             p.add_argument('--timeout', type=int, default=300)
+            p.add_argument('--breakout', action='store_true',
+                           help='enter when price crosses the level going away (buy above the price, sell below it)')
         if name != 'plan':
             p.add_argument('--wait', type=int, default=200)
             p.add_argument('--confirm-real', type=int, default=None)
@@ -535,7 +545,7 @@ def main() -> None:
         plan(args.symbol, args.side, args.risk_pct, args.sl_dist, args.tp_dist, True, args.confirm_real, args.wait,
              args.multi)
     elif args.cmd == 'trig':
-        if trigger(args.symbol, args.level, args.timeout):
+        if trigger(args.symbol, args.level, args.timeout, args.side, args.breakout):
             plan(args.symbol, args.side, args.risk_pct, args.sl_dist, args.tp_dist, True, args.confirm_real, args.wait,
                  args.multi)
     elif args.cmd == 'wait':

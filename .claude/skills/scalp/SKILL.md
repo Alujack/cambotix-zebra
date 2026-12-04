@@ -133,6 +133,11 @@ trade.py close                                                       # close at 
 trade.py trig XAUUSD buy 23 3.0 3.2 3737.6 --lock-at 1.5 --lock 0.3 --trail 1.2      # protect the profit while watching
 ```
 
+`trig` is a pullback order: a buy level must be under the current price and a sell level above it. Look at the price
+right before sending it; if the market has already gone through the level, `trig` prints NOT PLACED and sends nothing
+(it used to enter on the way back out, half a dollar worse, with the stop inside the structure). `--breakout` is the
+other kind of entry, on purpose: buy when price rises to the level, sell when it falls to it.
+
 **Protect a winner.** Add `--lock-at D --lock L` (and `--trail T`) to `open`, `trig` and `wait`: once the trade is D in
 profit the stop goes to L beyond the entry, and with `--trail` it then follows T behind the price. The stop only moves
 closer. Use about half the stop distance for D, a little more than the spread for L, and about 0.6 x the M1 ATR for T.
