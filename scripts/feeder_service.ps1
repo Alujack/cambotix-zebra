@@ -33,6 +33,8 @@ if (-not $owned) {
 }
 
 function Write-Log([string]$message) {
+    # Also print it, so a feeder started in a terminal by scripts\feeders.ps1 shows its output there.
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') $message"
     # A logging failure (file briefly locked by a reader or antivirus) must never stop the feeder.
     try {
         if ((Test-Path $log) -and (Get-Item $log).Length -gt 10MB) { Move-Item -Force $log "$log.1" }
