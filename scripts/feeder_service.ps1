@@ -23,6 +23,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $logDir = Join-Path $root '.local'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $log = Join-Path $logDir $LogName
+try { $Host.UI.RawUI.WindowTitle = "Zebra feeder: $Symbol" } catch { }
 
 # One service per log: a second copy (e.g. a duplicate scheduled task) would run a second feeder and fight over the log.
 $mutex = New-Object System.Threading.Mutex($false, "Local\cambotix-zebra-feeder-$($LogName.ToLowerInvariant())")
