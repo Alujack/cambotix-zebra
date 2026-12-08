@@ -95,7 +95,7 @@ Tell the user the plan in one or two sentences before the first trade: symbol, r
 trade.py look BTCUSD
 ```
 
-Decide three things from the output.
+Decide three things from the output. (`look` is the full reading for planning; later checks use `brief`, below.)
 
 **1. Direction.** Trade only with the short-term trend, never against it.
 - Sell only: the H1 and M15 rows say DOWN, M5 highs are getting lower, and price is under the M1 ema50.
@@ -161,6 +161,37 @@ why) and one after each result.
 - **When volatility jumps** (M1 ATR doubles compared with the start of the session), widen the stop to match
   the new ATR; the script shrinks the lot so the money at risk stays the same.
 
+## Monitoring: one plan, one watcher, short answers
+
+A long session costs most in re-reading the conversation, not in chart data (2026-12-08: 552 model calls, about 180,000
+tokens re-read by each). Keep every check small and let the watcher and Telegram do the waiting.
+
+```
+trade.py brief XAUUSD                                               # every later "what is now": ten lines
+py -3.13 .claude/skills/scalp/scripts/watch.py --example            # one plan per entry type, with every field
+py -3.13 .claude/skills/scalp/scripts/watch.py PLAN.json --check    # sizes it, the broker checks it; sends nothing
+py -3.13 .claude/skills/scalp/scripts/watch.py PLAN.json            # run it in the background (PLAN can be - for stdin)
+```
+
+- **Status**: `look` and `guard.py scan` are for making a plan. After that, `brief` only.
+- **Waiting**: write the plan as JSON and run one watcher; do not write one-off scripts. Entry types: `limit` (a real
+  pending order), `zone` (touch, then a closed rejection candle, then a market entry with the stop beyond the zone low),
+  `break` (5m close beyond a level, retest, hold). `references/watch-plans.md` explains each field and the checks to do
+  before running a plan.
+- **Orders**: `"execute": false` is the default and only alerts; use it until the user has said yes. `"execute": true`
+  needs `max_loss` (the loss the user agreed to, in money), `lots` or `risk_pct`, a session from `start`, and on a real
+  account `"confirm_real": <login>`. The watcher manages only its own symbol; `trade.py wait` applies one lock setting to
+  every skill position, so do not use it while two symbols are open.
+- **Telegram**: every event and a status line every `heartbeat_minutes` go to the owner's private chat. Tell the user
+  once that status arrives there and that the order shows in the MT5 app, so they do not need to ask.
+- **Output**: events only, and the last line is the outcome. Read it when the task ends; do not poll it.
+- **Answers while monitoring**: three lines at most (price and what changed, the order or position, what happens
+  next). A table only when the plan changes or the user asks why.
+- **Session hygiene**: trade in a chat of its own, not one that also holds coding work, and start a new chat after a
+  long session (`brief` gives it all it needs). Choose the model at the start; switching mid-session makes the next call
+  re-read everything uncached. For a first look across several symbols use the `market-scan` agent (small model, a few
+  lines back).
+
 ## Step 5: when to stop
 
 Stop the session when any of these is true: the trade limit is used, the script refuses an order because of
@@ -220,27 +251,11 @@ Run `check` on every planned trade before `trade.py plan`. It is there to fix th
 
 ### What the replay test showed
 
-`scripts/guard_replay.py` replays the setup rule on past candles. On 232 setups (2026-10-15 to 2026-12-01, gold,
-EURUSD and BTC, London and New York hours, target fixed at 1.5 x the planned stop distance):
-
-| Stop | Stopped out | Reached target | Average result |
-|---|---|---|---|
-| Planned: just beyond the last four candles | 50% | 37% | +0.02R |
-| 1.3 x wider | 42% | 43% | +0.06R |
-| 1.5 x wider | 39% | 45% | +0.04R |
-| 2 x wider | 29% | 48% | +0.03R |
-| Planned, moved to breakeven at +1R | 43% | 31% | +0.02R |
-
-- **The one thing that cuts stop-outs is a wider stop with a smaller lot.** Putting it behind the level is on
-  average 1.4 x wider and does the same as any stop that much wider. The average result does not change; it is about
-  zero at every width. Fewer stops is a smoother ride, not an edge.
-- Moving the stop to breakeven at +1R trades full losses for missed targets. It is neutral. Do it if the user asks.
-- Setups where `check` found nothing (4h agreeing, no level beyond the stop) were stopped 28% of the time against
-  54% for the rest, but that is 29 trades and the rule was chosen on the same data. Treat it as a reason to prefer
-  those setups, not as proof.
-- **Lessons from a losing day that did not survive the replay:** "never enter close under a level", "never enter when
-  stretched or after a fast run", "stay out of the US data window". None of them raised the stop rate. This is why
-  they are INFO lines. Before adding any new rule to this skill, run it through `guard_replay.py` first.
+`references/replay-findings.md` has the table (232 setups, 2026-10-15 to 2026-12-01). In short: the average result is
+about zero at every stop width, so there is no edge. The one thing that cuts stop-outs is a wider stop with a smaller
+lot (50% stopped at the planned stop, 39% at 1.5 x). "Do not enter near a level", "not when stretched" and "not in the
+US data window" did not lower the stop rate, which is why they are INFO lines. Run any new rule through
+`guard_replay.py` before adding it to this skill.
 
 ### Rules that are about discipline, not about the chart
 

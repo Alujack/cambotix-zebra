@@ -6,6 +6,7 @@ the broker's server, and enforces the session limits written by `start`.
 
   trade.py status                                      account, open positions, session limits
   trade.py look [SYMBOL]                               chart reading: trend, ranges, M5 and M1 bars
+  trade.py brief [SYMBOL ...]                          ten-line status for monitoring: account, orders, last 5m candles, levels
   trade.py start [--max-loss-pct 6] [--target-pct 0] [--max-trades 5]
   trade.py plan SYMBOL buy|sell RISK_PCT SL_DIST TP_DIST          sizing only, sends nothing
   trade.py open SYMBOL buy|sell RISK_PCT SL_DIST TP_DIST [--wait 300] [--confirm-real LOGIN]
@@ -31,7 +32,7 @@ import math
 import re
 import tempfile
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import MetaTrader5 as mt5
@@ -339,6 +340,98 @@ def status() -> None:
         print('session: none for this account (run `start`)')
 
 
+BRIEF = Path(tempfile.gettempdir()) / 'mt5_scalp_brief.json'
+WATCH_GLOB = 'mt5_scalp_watch_*.json'  # written by watch.py while a plan is running
+
+
+def swing_levels(d: pd.DataFrame, wing: int = 2) -> list[float]:
+    """Highs and lows that stand out from `wing` bars on each side. The forming bar is not used."""
+    highs, lows = d['high'].tolist()[:-1], d['low'].tolist()[:-1]
+    out = []
+    for i in range(wing, len(highs) - wing):
+        if highs[i] == max(highs[i - wing:i + wing + 1]):
+            out.append(highs[i])
+        if lows[i] == min(lows[i - wing:i + wing + 1]):
+            out.append(lows[i])
+    return out
+
+
+def nearest_levels(levels: list[float], price: float, gap: float, count: int = 3) -> tuple[list[float], list[float]]:
+    """The `count` closest levels above and below `price`; levels closer together than `gap` count as one."""
+    def pick(side: list[float]) -> list[float]:
+        kept: list[float] = []
+        for level in side:
+            if abs(level - price) > gap / 2 and all(abs(level - k) > gap for k in kept):
+                kept.append(level)
+        return kept[:count]
+    return (pick(sorted(x for x in levels if x > price)), pick(sorted((x for x in levels if x < price), reverse=True)))
+
+
+def brief(bases: list[str]) -> None:
+    """Everything a status check needs in about ten lines per symbol. `look` stays the full reading for planning."""
+    a = account()
+    state = load_state()
+    mine = state and state['login'] == a.login and state['server'] == a.server
+    session = (f'session {state["trades"]}/{state["max_trades"]} trades, floor {state["floor"]:.2f}' if mine
+               else 'no session (run `start`)')
+    print(f'{datetime.now(timezone.utc):%H:%M} UTC | ..{str(a.login)[-4:]} {kind(a)} {a.currency} | bal {a.balance:.2f} '
+          f'eq {a.equity:.2f} | {session}')
+    positions, orders = mt5.positions_get() or [], mt5.orders_get() or []
+    for p in positions:
+        print(f'OPEN {"SELL" if p.type else "BUY"} {p.volume} {p.symbol} @ {p.price_open} sl {p.sl} tp {p.tp} | '
+              f'{p.profit:+.2f} | {"skill" if p.magic == MAGIC else "NOT this skill"}')
+    names = {mt5.ORDER_TYPE_BUY_LIMIT: 'BUY LIMIT', mt5.ORDER_TYPE_SELL_LIMIT: 'SELL LIMIT',
+             mt5.ORDER_TYPE_BUY_STOP: 'BUY STOP', mt5.ORDER_TYPE_SELL_STOP: 'SELL STOP'}
+    for o in orders:
+        print(f'PENDING {names.get(o.type, o.type)} {o.volume_current} {o.symbol} @ {o.price_open} sl {o.sl} tp {o.tp} | '
+              f'{"skill" if o.magic == MAGIC else "NOT this skill"}')
+    if not positions and not orders:
+        print('no position, no pending order')
+    for path in sorted(Path(tempfile.gettempdir()).glob(WATCH_GLOB)):
+        try:
+            w = json.loads(path.read_text())
+            print(f'WATCH {w["symbol"]}: {w["text"]} (updated {max(0, int(time.time() - w["updated"]))}s ago)')
+        except (OSError, ValueError, KeyError):
+            pass
+    try:
+        last = json.loads(BRIEF.read_text())
+    except (OSError, ValueError):
+        last = {}
+    for base in bases:
+        info = resolve(base)
+        sym, dg = info.name, info.digits
+        tick = mt5.symbol_info_tick(sym)
+        frames = {name: frame(sym, tf, 300) for name, tf in (
+            ('H4', mt5.TIMEFRAME_H4), ('H1', mt5.TIMEFRAME_H1), ('M15', mt5.TIMEFRAME_M15), ('M5', mt5.TIMEFRAME_M5),
+            ('M1', mt5.TIMEFRAME_M1))}
+        short = {'UP': 'UP', 'DOWN': 'DN', 'MIXED': 'MIX'}
+        words = ' '.join(f'{name} {short[trend_word(d["close"].iloc[-1], *emas(d["close"])).split()[0]]}'
+                         for name, d in frames.items())
+        m5, m15 = frames['M5'], frames['M15']
+        print(f'{sym} {tick.bid:.{dg}f}/{tick.ask:.{dg}f} | {words} | ATR m5 {atr(m5).iloc[-1]:.{dg}f} '
+              f'm1 {atr(frames["M1"]).iloc[-1]:.{dg}f} | rsi m5 {rsi(m5["close"]):.0f}')
+        rows = m5.tail(4)
+        for i, (_, r) in enumerate(rows.iterrows()):
+            body = max(r['open'], r['close']), min(r['open'], r['close'])
+            print(f' 5m {r["time"]:%H:%M}{"*" if i == len(rows) - 1 else " "} {r["open"]:.{dg}f}>{r["close"]:.{dg}f} '
+                  f'{"G" if r["close"] >= r["open"] else "R"} h{r["high"]:.{dg}f} l{r["low"]:.{dg}f} v{int(r["tick_volume"])} '
+                  f'wick up {r["high"] - body[0]:.{dg}f} down {body[1] - r["low"]:.{dg}f}')
+        hour, day = m5.tail(12), frame(sym, mt5.TIMEFRAME_D1, 1).iloc[-1]
+        span = day['high'] - day['low']
+        place = f' (now {(tick.bid - day["low"]) / span:.0%} of the day)' if span > 0 else ''
+        print(f' range 60m {hour["low"].min():.{dg}f}-{hour["high"].max():.{dg}f} | day {day["low"]:.{dg}f}-'
+              f'{day["high"]:.{dg}f}{place}')
+        levels = swing_levels(m15.tail(97)) + swing_levels(m5.tail(37)) + [day['high'], day['low']]
+        above, below = nearest_levels(levels, tick.bid, 0.15 * float(atr(m15).iloc[-1]))
+        print(f' above {" ".join(f"{x:.{dg}f}" for x in above) or "-"} | below {" ".join(f"{x:.{dg}f}" for x in below) or "-"}')
+        before = last.get(sym)
+        if before:
+            print(f' since {max(0, int((time.time() - before["time"]) / 60))} min ago: {tick.bid - before["bid"]:+.{dg}f}')
+        last[sym] = {'time': time.time(), 'bid': tick.bid}
+    print('(* = candle still forming)')
+    BRIEF.write_text(json.dumps(last))
+
+
 def start(max_loss_pct: float, target_pct: float, max_trades: int) -> None:
     a = account()
     if my_positions():
@@ -492,6 +585,8 @@ def main() -> None:
     p.add_argument('symbol', nargs='?', default=None)
     p = sub.add_parser('look')
     p.add_argument('symbol', nargs='?', default='BTCUSD')
+    p = sub.add_parser('brief')
+    p.add_argument('symbols', nargs='*', default=['XAUUSD'])
     p = sub.add_parser('start')
     p.add_argument('--max-loss-pct', type=float, default=6.0)
     p.add_argument('--target-pct', type=float, default=0.0)
@@ -537,6 +632,8 @@ def main() -> None:
         status()
     elif args.cmd == 'look':
         look(args.symbol)
+    elif args.cmd == 'brief':
+        brief(args.symbols)
     elif args.cmd == 'start':
         start(args.max_loss_pct, args.target_pct, args.max_trades)
     elif args.cmd == 'plan':
