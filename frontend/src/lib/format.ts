@@ -18,6 +18,9 @@ export const percent = (value: number | null | undefined) =>
 export const r = (value: number | null | undefined, digits = 2) =>
   value === null || value === undefined ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(digits)}R`;
 
+// A result in account currency: always signed, two decimals ("+4.28 USD").
+export const money = (value: number, currency: string) => `${value > 0 ? "+" : ""}${value.toFixed(2)} ${currency}`;
+
 export const modelName: { [key: string]: string } = {
   classic: "Classic trend",
   smc: "SMC / ICT",

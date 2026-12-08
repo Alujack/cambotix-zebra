@@ -175,9 +175,14 @@ const en = {
     intro: "Pick a symbol and timeframe. Readings are on the last closed bar.",
   },
   trades: {
-    help: "In guest mode this is the public record: every published plan, its outcome and R. A personal journal needs an account.",
+    help: "The public record of every published plan, its outcome and R, and the journal of the desk's own trades on its MT5 account.",
     record: "Track record", history: "History", journal: "Journal", performance: "Performance",
-    cols: ["Symbol", "TF", "Decision", "Entry", "R/R", "Status", "Date"], journalTodo: "The journal needs an account. Until then, every published plan is listed under History.",
+    cols: ["Symbol", "TF", "Decision", "Entry", "R/R", "Status", "Date"], journalEmpty: "No trades stored yet", journalEmptyText: "Run scripts/sync_trades.py on the PC with MT5 to copy the account history here.",
+    journalIntro: "Real trades on the desk's own MT5 account, copied from the broker's history: placed by hand or by the Claude scalp sessions. They are not published plans and not part of the graded track record. A small sample on a small account proves nothing about an edge.",
+    journalCols: ["Closed (UTC)", "Symbol", "Side", "Lots", "Entry", "Exit", "Result", "R", "Closed by", "Placed by"],
+    net: "Net result", bySymbol: "Symbol", byDay: "Day", bySource: "Placed by", profitFactor: "Profit factor", showing: "Showing the latest", since: "since",
+    closedBy: { sl: "Stop loss", trail: "Stop in profit", tp: "Take profit", stop_out: "Stop out", mobile: "Phone", desktop: "Desktop", web: "Web", script: "Script", other: "Other" } as { [key: string]: string },
+    source: { claude: "Claude", hand: "By hand" } as { [key: string]: string },
     status: "Status", symbol: "Symbol", all: "All",
   },
   alerts: {

@@ -130,6 +130,19 @@ export type Sentiment = { crypto_fear_greed: { value: number; label: string; tim
 export const getSentiment = () => get<Sentiment>("/sentiment", { crypto_fear_greed: null });
 export const getLedger = (after = 0) => get<LedgerRow[]>(`/ledger?after=${after}`, []);
 
+// The desk's own closed trades from the broker's account history (app/journal.py). Money is in the account currency;
+// `r` is the price result over the first stop and is null when the order had none.
+export type Tally = { closed: number; wins: number; win_rate: number | null; net: number; profit_factor: number | null };
+export type JournalTrade = {
+  currency: string; symbol: string; side: "BUY" | "SELL"; lots: number; opened_at: number; entry: number; closed_at: number; exit: number;
+  stop: number | null; target: number | null; profit: number; closed_by: string; source: "claude" | "hand"; r: number | null;
+};
+export type Journal = {
+  summary: (Tally & { currency: string; first: number; last: number; by_symbol: { [name: string]: Tally }; by_source: { [name: string]: Tally }; by_day: { [name: string]: Tally } })[];
+  trades: JournalTrade[];
+};
+export const getJournal = (limit = 200) => get<Journal>(`/journal?limit=${limit}`, { summary: [], trades: [] });
+
 // The ATR Trend Confluence System (tradingview/atr_trend_confluence.pine) computed on the broker's candles by web/trend.py.
 export type TrendFlip = { t: number; bar_time: number; direction: "BUY" | "SELL"; price: number; trail: number; atr: number; blocked_by: string[]; passed: boolean };
 export type TrendRow = { reading: string | number; status: string; ok: boolean };

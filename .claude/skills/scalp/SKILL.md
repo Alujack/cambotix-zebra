@@ -179,6 +179,16 @@ Run `session` and give the user:
 
 Write in plain, short sentences; the user's first language is not English.
 
+Then copy the closed trades to the website's journal (My Trades > Journal), so the user can see them there:
+
+```bash
+py -3.13 scripts/sync_trades.py --days 7
+```
+
+It reads the logged-in account's history from MT5 and stores each closed position once (run it without `--days`
+for the whole history). It needs the Docker services running; if they are down, say so and skip it. The website
+shows results in the account currency but never the account number, deposits or withdrawals.
+
 ## Intraday mode: 5-minute entries, and how to be stopped out less
 
 Use this when the user asks for intraday trades or signals instead of 1-minute scalps. It needs the Zebra stack

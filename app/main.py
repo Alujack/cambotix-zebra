@@ -4,7 +4,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app import ledger, quotes
+from app import journal, ledger, quotes
 from app.agent import jobs, worker
 from app.agent.telegram import deliver
 from app.ai import tables as ai_tables
@@ -33,6 +33,7 @@ async def lifespan(_):
         ledger.migrate(conn)
         ai_tables.migrate(conn)
         quotes.migrate(conn)
+        journal.migrate(conn)
     yield
 
 
@@ -302,6 +303,48 @@ async def ticks(request: Request):
                          {'symbol': batch.symbol, **quote})
     return {'symbol': batch.symbol, 'applied': applied, 'skipped': len(batch.ticks) - applied,
             'tick_ms': quote['tick_ms'] if quote else None}
+
+
+class AccountTrade(BaseModel):
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    ticket: int = Field(gt=0, strict=True)
+    symbol: str = Field(min_length=3, max_length=20, pattern=r'^[A-Z0-9]+$')
+    side: Literal['BUY', 'SELL']
+    lots: float = Field(gt=0)
+    opened_at: int = Field(gt=0, strict=True)
+    entry: float = Field(gt=0)
+    closed_at: int = Field(gt=0, strict=True)
+    exit: float = Field(gt=0)
+    stop: float | None = Field(default=None, gt=0)
+    target: float | None = Field(default=None, gt=0)
+    profit: float
+    closed_by: Literal['sl', 'tp', 'stop_out', 'mobile', 'desktop', 'web', 'script', 'other']
+    source: Literal['claude', 'hand']
+
+
+class TradeBatch(BaseModel):
+    """Closed positions from one broker account's history (scripts/sync_trades.py), for the website's journal."""
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    login: int = Field(gt=0, strict=True)
+    currency: str = Field(pattern=r'^[A-Z]{3}$')
+    trades: list[AccountTrade] = Field(max_length=2000)
+
+
+@app.post('/account/trades', dependencies=[Depends(authorize)])
+async def account_trades(request: Request):
+    """Store the desk's own closed trades. Sending a position again replaces it; see app/journal.py."""
+    body = await request.body()
+    if len(body) > 1_000_000:
+        raise HTTPException(413, 'Payload too large')
+    try:
+        batch = TradeBatch.model_validate_json(body)
+    except ValidationError:
+        raise HTTPException(422, 'Invalid trade batch')
+    if any(trade.closed_at < trade.opened_at or trade.closed_at > time.time() + 60 for trade in batch.trades):
+        raise HTTPException(422, 'A trade closes before it opens, or in the future')
+    with database() as conn:
+        stored = journal.store(conn, batch.login, batch.currency, [trade.model_dump() for trade in batch.trades])
+    return {'stored': stored}
 
 
 def queue_digest(conn):

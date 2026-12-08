@@ -21,7 +21,7 @@ import psycopg
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from app import ledger, news
+from app import journal as account_journal, ledger, news
 from app.ai import chart_signal
 from app.db import connect, readonly
 from app.domain import SYNTHETIC_PREFIXES
@@ -177,6 +177,16 @@ def signal(seq: int):
     if view is None:
         raise HTTPException(404, 'No published plan with that ledger number')
     return view
+
+
+@app.get('/journal')
+def journal_trades(limit: int = Query(200, ge=1, le=1000)):
+    """The desk's own closed trades from the broker's account history: results in account currency, no account
+    number, no deposits or withdrawals. Not part of the graded record."""
+    def build():
+        with readonly() as conn:
+            return account_journal.view(conn, limit)
+    return cached(f'journal:{limit}', build)
 
 
 def build_news() -> list[dict]:

@@ -3,8 +3,8 @@ import { Suspense } from "react";
 import { Outcome } from "@/components/SignalCard";
 import TopBar from "@/components/shell/TopBar";
 import { Badge, EmptyState, Skeleton, StatCard } from "@/components/ui";
-import { getRecord, getSignals } from "@/lib/api";
-import { modelName, percent, price, r, utc } from "@/lib/format";
+import { getJournal, getRecord, getSignals, type Tally } from "@/lib/api";
+import { modelName, money, percent, price, r, utc } from "@/lib/format";
 import { href, t, type Lang } from "@/lib/i18n";
 
 const TABS = ["record", "history", "journal", "performance"] as const;
@@ -14,7 +14,7 @@ async function Trades({ lang, searchParams }: { lang: Lang; searchParams: Promis
   const d = t(lang);
   const query = await searchParams;
   const tab: Tab = TABS.includes(query.tab as Tab) ? (query.tab as Tab) : "record";
-  const [record, plans] = await Promise.all([getRecord(), getSignals(200)]);
+  const [record, plans, journal] = await Promise.all([getRecord(), getSignals(200), getJournal(200)]);
   const symbols = [...new Set(plans.map((plan) => plan.symbol))];
   const statuses = ["open", "closed", "not_filled"];
   const rows = plans.filter((plan) => (!query.symbol || plan.symbol === query.symbol) && (!query.status || plan.status === query.status));
@@ -78,7 +78,63 @@ async function Trades({ lang, searchParams }: { lang: Lang; searchParams: Promis
         </>
       )}
 
-      {tab === "journal" && <EmptyState title={d.shell.comingSoon} text={d.trades.journalTodo} />}
+      {tab === "journal" && (
+        <>
+          <p className="mb-4 text-xs text-muted">{d.trades.journalIntro}</p>
+          {journal.trades.length === 0 && <EmptyState title={d.trades.journalEmpty} text={d.trades.journalEmptyText} />}
+          {journal.summary.map((s) => (
+            <div key={s.currency} className="mb-4">
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
+                <StatCard label={d.record.closed} value={String(s.closed)} caption={`${d.trades.since} ${utc(s.first, false)}`} />
+                <StatCard label={d.tiles.winRate} value={percent(s.win_rate)} />
+                <StatCard label={d.record.wins} value={String(s.wins)} tone="green" />
+                <StatCard label={d.trades.net} value={money(s.net, s.currency)} tone={s.net > 0 ? "green" : s.net < 0 ? "red" : undefined} />
+                <StatCard label={d.trades.profitFactor} value={s.profit_factor === null ? "—" : String(s.profit_factor)} />
+              </div>
+              <div className="mt-4 grid gap-4 lg:grid-cols-3">
+                {([["by_day", d.trades.byDay], ["by_symbol", d.trades.bySymbol], ["by_source", d.trades.bySource]] as const).map(([key, title]) => (
+                  <div key={key} className="card overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="label"><tr><th className="px-3 py-2 text-left font-normal">{title}</th><th className="px-3 py-2 text-right font-normal">{d.record.closed}</th><th className="px-3 py-2 text-right font-normal">{d.record.winRate}</th><th className="px-3 py-2 text-right font-normal">{d.trades.net}</th></tr></thead>
+                      <tbody>
+                        {Object.entries(s[key] as { [name: string]: Tally }).map(([name, row]) => (
+                          <tr key={name} className="border-t border-border"><td className="px-3 py-2">{key === "by_source" ? d.trades.source[name] ?? name : name}</td><td className="px-3 py-2 text-right">{row.closed}</td><td className="px-3 py-2 text-right">{percent(row.win_rate)}</td><td className={`px-3 py-2 text-right num ${row.net > 0 ? "text-green" : row.net < 0 ? "text-red" : ""}`}>{money(row.net, s.currency)}</td></tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+          {journal.trades.length > 0 && (
+            <>
+              <div className="label mb-2">{d.trades.showing} {journal.trades.length}</div>
+              <div className="card overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="label"><tr>{d.trades.journalCols.map((col, i) => <th key={col} className={`px-3 py-2 font-normal ${i >= 3 && i <= 7 ? "text-right" : "text-left"}`}>{col}</th>)}</tr></thead>
+                  <tbody>
+                    {journal.trades.map((trade) => (
+                      <tr key={`${trade.closed_at}-${trade.opened_at}-${trade.symbol}-${trade.entry}`} className="border-t border-border">
+                        <td className="px-3 py-2 whitespace-nowrap text-xs text-muted">{utc(trade.closed_at)}</td>
+                        <td className="px-3 py-2 font-semibold">{trade.symbol}</td>
+                        <td className="px-3 py-2"><Badge tone={trade.side === "BUY" ? "green" : "red"} dot>{trade.side}</Badge></td>
+                        <td className="px-3 py-2 text-right num">{trade.lots.toFixed(2)}</td>
+                        <td className="px-3 py-2 text-right num">{price(trade.entry)}</td>
+                        <td className="px-3 py-2 text-right num">{price(trade.exit, trade.entry)}</td>
+                        <td className={`px-3 py-2 text-right num font-semibold ${trade.profit > 0 ? "text-green" : trade.profit < 0 ? "text-red" : ""}`}>{money(trade.profit, trade.currency)}</td>
+                        <td className="px-3 py-2 text-right num text-muted">{r(trade.r)}</td>
+                        <td className="px-3 py-2">{d.trades.closedBy[trade.closed_by === "sl" && trade.profit > 0 ? "trail" : trade.closed_by] ?? trade.closed_by}</td>
+                        <td className="px-3 py-2"><Badge tone={trade.source === "claude" ? "gold" : "neutral"}>{d.trades.source[trade.source] ?? trade.source}</Badge></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </>
+      )}
 
       {tab === "performance" && (
         <div className="grid gap-4 lg:grid-cols-2">
